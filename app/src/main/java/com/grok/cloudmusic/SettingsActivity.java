@@ -1,3 +1,7 @@
+/*
+ * 云盘音乐 · Android 版 — 原创作品
+ * 作者：栖叶 · Copyright (c) 2026 栖叶
+ */
 package com.grok.cloudmusic;
 
 import android.app.Activity;
@@ -72,6 +76,14 @@ public class SettingsActivity extends Activity {
         version.setText(versionText());
         version.setPadding(0, 0, 0, dp(10));
         root.addView(version);
+
+        // 原创作者署名（不打扰的一行，位于版本号下方）
+        TextView author = new TextView(this);
+        author.setText(R.string.app_author_line);
+        author.setTextColor(ThemeKit.sub(this));
+        author.setTextSize(12);
+        author.setPadding(0, 0, 0, dp(10));
+        root.addView(author);
 
         // 第一项：显示设置提示（默认开启）。关闭后隐藏本页所有灰色说明文字，更清爽；
         // 偏好保存在 ui.settingsHints，下次打开设置仍然生效。

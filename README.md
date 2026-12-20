@@ -1,5 +1,7 @@
 # 云盘音乐 · Android 版
 
+**作者：栖叶** · © 2026 栖叶
+
 > 把**你自己的天翼云盘**当曲库的个人 Android 音乐播放器。  
 > 不提供在线曲库、不抓取盗版资源；只播放你云盘里已有的音频文件。
 
@@ -23,6 +25,10 @@ Windows 电脑版是独立项目、独立安装包、独立 Release：[favorite-
 | 打赏作者 · 为爱发电（完全自愿） |
 |---|
 | <img src="screenshots/05-support.jpg" width="280" alt="打赏作者入口"> |
+
+| 设置 · 作者署名 |
+|---|
+| <img src="screenshots/06-settings-about.jpg" width="280" alt="设置页作者署名"> |
 
 ---
 
@@ -217,9 +223,14 @@ app/src/main/res/                   图标、矢量图标、打赏二维码（dr
 - 本软件按「现状」提供，不附带任何明示或暗示的担保；使用本软件产生的任何风险与损失由使用者自行承担；
 - 打赏完全自愿，不影响任何功能；打赏不是购买服务或内容。
 
+## 作者
+
+**栖叶** — 云盘音乐 · Android 版原创作者（设计、开发与维护）。  
+GitHub 账号：[@favorite-s](https://github.com/favorite-s)
+
 ## License
 
-[MIT](LICENSE) © 2026 favorite-s
+[MIT](LICENSE) © 2026 栖叶
 
 ---
 

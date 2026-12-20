@@ -1,5 +1,7 @@
 # 云盘音乐 · Android 版 隐私说明
 
+作者：栖叶 · © 2026 栖叶
+
 > 适用版本：9.17.0（versionCode 1019）  
 > 更新日期：2026-12-19
 
@@ -80,3 +82,7 @@
 
 - 本政策可能随功能变化更新，更新后会写在本文件顶部日期中。
 - 联系方式：请通过本仓库的 GitHub Issues 反馈（<https://github.com/favorite-s/cloudmusic-android/issues>）。
+
+---
+
+© 2026 栖叶 · 云盘音乐 · Android 版

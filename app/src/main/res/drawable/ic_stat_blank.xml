@@ -1,4 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
+<!-- 云盘音乐 · Android 版 · 作者：栖叶 · Copyright (c) 2026 栖叶 -->
 <!-- 媒体通知的 smallIcon 占位：透明，避免系统在封面左下角叠一个播放三角图标。
      Android 8+ 通知必须提供 smallIcon，这个透明 vector 满足校验但不显示任何东西。 -->
 <vector xmlns:android="http://schemas.android.com/apk/res/android"

@@ -1,3 +1,4 @@
+// 云盘音乐 · Android 版 · 作者：栖叶 · Copyright (c) 2026 栖叶
 plugins {
     id 'com.android.application' version '8.5.2' apply false
 }

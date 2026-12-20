@@ -1,4 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
+<!-- 云盘音乐 · Android 版 · 作者：栖叶 · Copyright (c) 2026 栖叶 -->
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
     <uses-permission android:name="android.permission.INTERNET" />
@@ -18,6 +19,14 @@
         android:label="云盘音乐"
         android:usesCleartextTraffic="true"
         android:theme="@android:style/Theme.DeviceDefault.NoActionBar">
+
+        <!-- 原创作者署名（应用包元数据；也显示在设置页） -->
+        <meta-data
+            android:name="com.grok.cloudmusic.author"
+            android:value="${appAuthor}" />
+        <meta-data
+            android:name="com.grok.cloudmusic.copyright"
+            android:value="${appCopyright}" />
 
         <activity
             android:name=".LoginActivity"

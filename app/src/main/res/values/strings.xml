@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 云盘音乐 · Android 版 · 作者：栖叶 · Copyright (c) 2026 栖叶 -->
+<resources>
+    <string name="app_name">云盘音乐</string>
+    <string name="app_author">栖叶</string>
+    <string name="app_copyright">© 2026 栖叶</string>
+    <string name="app_author_line">作者：栖叶 · © 2026 栖叶</string>
+</resources>

@@ -1,3 +1,4 @@
+// 云盘音乐 · Android 版 · 作者：栖叶 · Copyright (c) 2026 栖叶
 import java.util.Properties
 
 plugins {
@@ -38,6 +39,10 @@ android {
         targetSdk 34
         versionCode 1019
         versionName '9.17.0'
+        // 原创作者署名（写入 BuildConfig / AndroidManifest meta-data / 设置页）
+        buildConfigField "String", "APP_AUTHOR", "\"栖叶\""
+        buildConfigField "String", "APP_COPYRIGHT", "\"© 2026 栖叶\""
+        manifestPlaceholders = [appAuthor: '栖叶', appCopyright: '© 2026 栖叶']
         buildConfigField "boolean", "FLOAT_LYRIC", "true"
     }
 
