@@ -1,0 +1,4665 @@
+package com.grok.cloudmusic;
+
+import android.Manifest;
+import android.app.Activity;
+import android.content.BroadcastReceiver;
+import android.content.Context;
+import android.graphics.Canvas;
+import android.graphics.Paint;
+import android.view.MotionEvent;
+import android.content.Intent;
+import android.content.IntentFilter;
+import android.text.TextUtils;
+import android.content.pm.PackageManager;
+import android.graphics.Typeface;
+import android.graphics.drawable.ColorDrawable;
+import android.graphics.drawable.GradientDrawable;
+import android.os.Build;
+import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
+import android.text.Editable;
+import android.text.TextWatcher;
+import android.text.SpannableString;
+import android.text.Spanned;
+import android.text.style.ForegroundColorSpan;
+import android.view.Gravity;
+import android.view.View;
+import android.webkit.CookieManager;
+import android.webkit.JavascriptInterface;
+import android.webkit.WebResourceRequest;
+import android.webkit.WebSettings;
+import android.webkit.WebView;
+import android.webkit.WebViewClient;
+import android.widget.AdapterView;
+import android.widget.Button;
+import android.graphics.Bitmap;
+import android.widget.EditText;
+import android.widget.ImageView;
+import android.widget.LinearLayout;
+import android.widget.ListView;
+import android.widget.TextView;
+
+import androidx.recyclerview.widget.RecyclerView;
+import androidx.viewpager2.widget.ViewPager2;
+
+import org.json.JSONArray;
+import org.json.JSONObject;
+
+import java.io.ByteArrayOutputStream;
+import java.io.File;
+import java.io.FileInputStream;
+import java.io.FileOutputStream;
+import java.io.InputStream;
+import java.net.HttpURLConnection;
+import java.net.URL;
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayDeque;
+import java.util.ArrayList;
+import java.util.HashSet;
+import java.util.Iterator;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+
+public class MainActivity extends Activity {
+    public static MainActivity current;
+    /** SettingsActivity 恢复已删除歌曲后置 true，回主页时重读 library.json */
+    public static volatile boolean libraryNeedsReload;
+    private static final long MIN_SONG = 2L * 1024 * 1024;
+    private static final long MAX_SONG = 150L * 1024 * 1024;
+    private static final String TAG_G = "CloudMusic";
+    private static final int PAGE_SIZE = 60;
+    private static final int PAGE_COUNT = 1000;
+    private static final int PAGE_START = 500;
+    private static final String TAG_EMPTY = "cmEmptyView";
+    private static final int MAX_IN_FLIGHT = 4;
+    private static final String LIST_URL =
+            "https://cloud.189.cn/api/open/file/listFiles.action?pageSize=60&pageNum=%d&mediaType=0&folderId=%s&iconOption=5&orderBy=name&descending=false";
+    private static final String INFO_URL =
+            "https://cloud.189.cn/api/portal/getFileInfo.action?fileId=";
+    /** 网页“下载”按钮用的取链接口；它的 fileDownloadUrl 是真正的直链（不再走 downloadFile.action 的 50KB/s 限速跳转） */
+    private static final String FAST_URL_API =
+            "https://cloud.189.cn/api/open/file/getFileDownloadUrl.action?noCache=%d&fileId=%s&dt=1";
+    private static final String BOOTSTRAP =
+            "(function(){window.__cmFetch=function(id,url){fetch(url,{credentials:'include',headers:{'Accept':'application/json;charset=UTF-8'}})" +
+                    ".then(function(r){return r.text();})" +
+                    ".then(function(text){text=text.replace(/\"id\":(\\d+)/g,'\"id\":\"$1\"');CloudBridge.onResult(id,text);})" +
+                    ".catch(function(e){CloudBridge.onError(id,String(e));});};return 'ok';})()";
+
+    private final Handler main = new Handler(Looper.getMainLooper());
+    private final List<Song> all = new ArrayList<Song>();
+    private final List<Song> shownLocal = new ArrayList<Song>();
+    private final List<Song> shownFav = new ArrayList<Song>();
+    /** 当前页的数据，播放上一首/下一首跟它走 */
+    private List<Song> shown = shownLocal;
+    private final List<Runnable> pendingJs = new ArrayList<Runnable>();
+    private final Map<String, Song> found = new LinkedHashMap<String, Song>();
+    private final ArrayDeque<ScanTask> scanQueue = new ArrayDeque<ScanTask>();
+    private final Set<String> seenFolders = new HashSet<String>();
+    private final Set<Long> seenSizes = new HashSet<Long>();
+
+    private WebView apiWeb;
+    private String prefetchSongId;
+    private final java.util.ArrayDeque<String> prefetchQueue = new java.util.ArrayDeque<>();
+    private boolean prefetchBusy;
+    private int prefetchSeq;
+    /** 天翼云盘直链有时效：实测 4 分钟还能放，6 分多钟会 403；4 分钟内可复用，久了先刷新，刷新失败才当兜底 */
+    private static final long URL_TTL_MS = 4L * 60L * 1000L;
+    /** 快播完时刷新下一首直链：只要不是 1 分钟内拿到的，就重新解析一次 */
+    private static final long AUTO_REFRESH_MS = 60L * 1000L;
+    /** 原生 HTTP 取链（不依赖 WebView，息屏时也能用） */
+    private boolean nativeFetchBusy;
+    private String nativeFetchSongId;
+    private long nativeFetchAt;
+    /** 随机播放：当前列表的一份固定洗牌顺序；预取和自动下一首都查它，保证“缓存的就是下一首” */
+    private final ArrayList<String> shuffleOrder = new ArrayList<>();
+    private int shufflePos = -1;
+    private String shuffleListStamp = "";
+    /** 预加载开着时，正在为哪首歌提前缓存音频（null=没有） */
+    private String preloadNextId;
+    /** 主播放流程的 dlWeb 还在截获直链：预取让路，避免两个下载回调串台 */
+    private boolean mainDlPending;
+    /** apiWeb 主文档加载失败（停在错误页）时为 true，此时不能注入 BOOTSTRAP */
+    private boolean apiLoadFailed;
+    private int apiReloadAttempts;
+    private WebView dlWeb;
+    private EditText searchBox;
+    private TextView statusView;
+    private TextView emptyLocal;
+    private TextView emptyFav;
+    private DiscView barCover;
+    private TextView barTitle;
+    private TextView barSub;
+    private ImageView playButton;
+    private Button scanButton;
+    private SongAdapter adapterLocal;
+    private SongAdapter adapterFav;
+    private Song pendingSong;
+    private ListView listLocal;
+    private ListView listFav;
+    private int shownLimit = 150;
+    /** 搜索时是否要等搜索结束（清空）后高亮/定位到某一首（点击搜索结果时设置） */
+    private String pendingLocateId;
+    /** 从搜索结果点歌后，回到主页时再定位一次（防止打开播放页期间 ListView 滚动丢失） */
+    private String homeLocateId;
+    /** 定位重试序号：新的点击/返回定位会让旧的重试自动失效 */
+    private int locateSeq;
+    /** 从底部播放条进入封面页，返回时定位到当前歌曲位置 */
+    private boolean locateCurrentOnReturn;
+    /** 上一次筛选的查询串：查询变化时结果列表回到顶部，避免残留旧滚动位置把前几首藏起来 */
+    private String lastFilterQuery = "";
+    private String searchHighlightId;
+    private int totalLocal;
+    private int totalFav;
+    private boolean favOnly;
+    private TextView tabLocalView;
+    private TextView tabFavView;
+    private ViewPager2 pager;
+    private int tabIndex;
+    private int scrollLocal;
+    private int scrollFav;
+    private boolean userScrolling;
+    /** 手势保护状态：0=还没判定；1=按竖向锁定（禁 pager）；2=明确横向（放行 pager）。 */
+    private float pagerGuardX;
+    private float pagerGuardY;
+    private int pagerGuardState;
+    private final java.util.HashSet<String> allIds = new java.util.HashSet<>();
+    private android.os.FileObserver[] localFileObservers;
+    private final Runnable downloadBadgeRefresh = new Runnable() {
+        @Override
+        public void run() {
+            refreshDownloadStates();
+        }
+    };
+    private final Downloads.Listener downloadsListener = new Downloads.Listener() {
+        @Override
+        public void onDownloadChanged(final Song song, final boolean finished, final boolean ok) {
+            main.post(new Runnable() {
+                @Override
+                public void run() {
+                    if (isFinishing()) {
+                        return;
+                    }
+                    updateDownloadViews();
+                    if (finished && statusView != null) {
+                        statusView.setText((ok ? "已下载：" : "下载失败：") + displayName(song));
+                    }
+                }
+            });
+        }
+    };
+    private long lastStreamAt;
+    private ScrollRail railLocal;
+    private ScrollRail railFav;
+    private int retryCount;
+    private int playToken;
+    private int loadToken = -1;
+    /** onInfo 已接管当前 playToken 的取链；原生兜底看到这个就不再重复起播 */
+    private int urlInfoToken = -1;
+    /** 原生取链直接起播的 playToken；迟到的 onInfo 看到相同 token 就跳过 */
+    private int nativePlaybackToken = -1;
+    /** 原生快速取链拿到的 URL（不走 WebView 的 50KB/s 限速跳转） */
+    private final Set<String> fastUrlIds = new HashSet<String>();
+    /** WebView 兜底取链已经为哪个 playToken 启动过，避免重复 */
+    private int webviewFetchToken = -1;
+    private final java.util.HashMap<String, String> urlCache = new java.util.HashMap<>();
+    private final java.util.HashMap<String, Long> urlCacheTime = new java.util.HashMap<>();
+    private int sortMode;
+    /** 默认排序（扫描顺序）基准：排序会原地改 all，需记住原始顺序才能从其他排序切回来。 */
+    private final java.util.HashMap<String, Integer> scanOrder = new java.util.HashMap<>();
+    private KaraokeText barKaraoke;
+    private boolean apiReady;
+    private boolean playRx;
+    private boolean scanning;
+    /** 扫描中有页面失败/解析失败/被取消：结果不完整，不能覆盖旧曲库。 */
+    private boolean scanHadError;
+    private boolean organizeSnapshot;
+    private boolean mergeSnapshot;
+    private long favoriteRevision;
+    private long playRequestAt;
+    private int inFlight;
+    private boolean tagPassStarted;
+
+    private static class ScanTask {
+        final String folderId;
+        final int page;
+
+        ScanTask(String folderId, int page) {
+            this.folderId = folderId;
+            this.page = page;
+        }
+    }
+
+    @Override
+    protected void onCreate(Bundle savedInstanceState) {
+        super.onCreate(savedInstanceState);
+        // 账号级歌词/封面缓存：启动即确定当前账号；升级首次或刚登录时短暂获取账号标识并迁移旧缓存
+        AccountScope.discoverBlocking(this, 1500);
+        if (savedInstanceState != null) {
+            scrollLocal = savedInstanceState.getInt("scrollLocal", 0);
+            scrollFav = savedInstanceState.getInt("scrollFav", 0);
+            tabIndex = savedInstanceState.getInt("tabIndex", 0);
+            shownLimit = Math.max(150, savedInstanceState.getInt("shownLimit", 150));
+        }
+        sortMode = getSharedPreferences("ui", MODE_PRIVATE).getInt("sortMode", 0);
+        if (sortMode < 0 || sortMode > 3) {
+            sortMode = 0;
+        }
+        current = this;
+        Diag.log(this, "MainActivity onCreate dark=" + ThemeKit.isDark(this));
+        ThemeKit.applyWindow(this);
+        if (Build.VERSION.SDK_INT >= 33
+                && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS}, 1);
+        }
+
+        LinearLayout root = new LinearLayout(this);
+        root.setOrientation(LinearLayout.VERTICAL);
+        root.setBackground(ThemeKit.pageBackground(this));
+        root.setPadding(dp(16), dp(12), dp(16), 0);
+
+        PagerTouchBar header = new PagerTouchBar(this);
+        header.setOrientation(LinearLayout.HORIZONTAL);
+        header.setGravity(Gravity.CENTER_VERTICAL);
+        ImageView menu = new ImageView(this);
+        menu.setImageResource(R.drawable.ic_menu);
+        menu.setColorFilter(ThemeKit.text(this));
+        menu.setScaleType(ImageView.ScaleType.CENTER_INSIDE);
+        menu.setOnClickListener(v -> {
+            startActivity(new Intent(this, SettingsActivity.class));
+            overridePendingTransition(R.anim.page_in_right, R.anim.page_out_left);
+        });
+        LinearLayout.LayoutParams menuLp = new LinearLayout.LayoutParams(dp(34), dp(30));
+        menuLp.rightMargin = dp(6);
+        header.addView(menu, menuLp);
+        TextView title = new TextView(this);
+        title.setText("云盘音乐");
+        title.setTextSize(28);
+        title.setTextColor(ThemeKit.text(this));
+        title.setTypeface(Typeface.DEFAULT_BOLD);
+        header.addView(title, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+
+        scanButton = new Button(this);
+        scanButton.setText("扫描");
+        scanButton.setEnabled(false);
+        scanButton.setAllCaps(false);
+        scanButton.setTextSize(13);
+        scanButton.setTextColor(ThemeKit.onAccent(this));
+        scanButton.setPadding(dp(14), 0, dp(14), 0);
+        scanButton.setMinWidth(0);
+        scanButton.setMinimumWidth(0);
+        scanButton.setBackground(Glass.pill(this, true));
+        Button relogin = new Button(this);
+        relogin.setText("登录");
+        relogin.setAllCaps(false);
+        relogin.setTextSize(13);
+        relogin.setTextColor(ThemeKit.text(this));
+        relogin.setPadding(dp(14), 0, dp(14), 0);
+        relogin.setMinWidth(0);
+        relogin.setMinimumWidth(0);
+        relogin.setBackground(Glass.pill(this, false));
+        LinearLayout.LayoutParams smallBtn = new LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, dp(36));
+        smallBtn.leftMargin = dp(8);
+        ImageView sortButton = new ImageView(this);
+        sortButton.setImageResource(R.drawable.ic_sort);
+        sortButton.setColorFilter(ThemeKit.text(this));
+        sortButton.setScaleType(ImageView.ScaleType.CENTER_INSIDE);
+        sortButton.setPadding(dp(9), dp(9), dp(9), dp(9));
+        sortButton.setBackground(Glass.pill(this, false));
+        sortButton.setOnClickListener(v -> showSortDialog());
+        header.addView(sortButton, headerButton(40));
+        header.addView(scanButton, headerButton(0));
+        header.addView(relogin, headerButton(0));
+
+        searchBox = new EditText(this);
+        searchBox.setHint("搜索");
+        searchBox.setSingleLine(true);
+        searchBox.setTextSize(15);
+        searchBox.setTextColor(ThemeKit.text(this));
+        searchBox.setHintTextColor(ThemeKit.sub(this));
+        searchBox.setPadding(dp(16), dp(10), dp(16), dp(10));
+        searchBox.setBackground(Glass.panel(this));
+
+
+        LinearLayout tabs = new LinearLayout(this);
+        tabs.setOrientation(LinearLayout.HORIZONTAL);
+        tabs.setPadding(dp(4), dp(6), 0, dp(2));
+        tabLocalView = new TextView(this);
+        final TextView tabLocal = tabLocalView;
+        tabLocal.setText("本地音乐");
+        tabLocal.setTextSize(14);
+        tabLocal.setGravity(Gravity.CENTER);
+        tabLocal.setPadding(dp(10), dp(6), dp(14), dp(6));
+        tabFavView = new TextView(this);
+        final TextView tabFav = tabFavView;
+        tabFav.setText("我喜欢的");
+        tabFav.setTextSize(14);
+        tabFav.setGravity(Gravity.CENTER);
+        tabFav.setPadding(dp(14), dp(6), dp(10), dp(6));
+        View.OnClickListener tabClick = v -> {
+            Haptics.tap(this);
+            if (pager != null) {
+                int target = v == tabFav ? 1 : 0;
+                int current = pager.getCurrentItem();
+                int delta = target - (current % 2);
+                if (delta != 0) {
+                    pager.setCurrentItem(current + delta, true);
+                }
+            }
+        };
+        tabLocal.setTextColor(ThemeKit.accent(this));
+        tabFav.setTextColor(ThemeKit.sub(this));
+        tabLocal.setOnClickListener(tabClick);
+        tabFav.setOnClickListener(tabClick);
+
+        statusView = new TextView(this);
+        statusView.setTextSize(12);
+        statusView.setTextColor(ThemeKit.dim(this));
+        statusView.setPadding(dp(8), dp(8), dp(8), dp(8));
+        statusView.setText("正在连接天翼云盘…");
+
+        adapterLocal = new SongAdapter(this, shownLocal);
+        adapterFav = new SongAdapter(this, shownFav);
+        adapterLocal.setOnFavChanged(this::onFavQuick);
+        adapterFav.setOnFavChanged(this::onFavQuick);
+        adapterLocal.setOnDownloadClicked(this::onDownloadButtonClicked);
+        adapterFav.setOnDownloadClicked(this::onDownloadButtonClicked);
+        startLocalFileObservers();
+
+        pager = new ViewPager2(this);
+        pager.setOrientation(ViewPager2.ORIENTATION_HORIZONTAL);
+        pager.setUserInputEnabled(true);
+        pager.setOffscreenPageLimit(1);
+        pager.setAdapter(new PagesAdapter());
+        // 切换页面（本地音乐 ↔ 我喜欢的）时给一点淡入淡出 + 轻微缩放，让翻页更有过渡感
+        pager.setPageTransformer(new ViewPager2.PageTransformer() {
+            @Override
+            public void transformPage(View page, float position) {
+                float abs = Math.min(1f, Math.abs(position));
+                page.setAlpha(1f - 0.28f * abs);
+                page.setScaleX(1f - 0.02f * abs);
+                page.setScaleY(1f - 0.02f * abs);
+            }
+        });
+        pager.setCurrentItem(PAGE_START + tabIndex, false);
+        pager.registerOnPageChangeCallback(new ViewPager2.OnPageChangeCallback() {
+            @Override
+            public void onPageSelected(int position) {
+                int index = position % 2;
+                tabIndex = index;
+                favOnly = index == 1;
+                shown = index == 0 ? shownLocal : shownFav;
+                refreshTabStyle(tabLocalView, tabFavView);
+                syncPageRefs();
+                updateLibraryStatus();
+                // 切标签后按新列表重新预取上下 2 首，避免用另一个标签的相邻歌曲
+                // 没在播放时不要触发随机缓存下载：只是切标签/搜索定位，不应该后台吞流量
+                if (pendingSong != null && (PlayerService.playing() || PlayerService.hasPrepared())) {
+                    prefetchAround(pendingSong);
+                }
+            }
+        });
+
+        LinearLayout bar = buildPlayerBar();
+
+        root.addView(header, matchWrap());
+        LinearLayout.LayoutParams searchLp = matchWrap();
+        searchLp.topMargin = dp(14);
+        root.addView(searchBox, searchLp);
+        PagerTouchBar tabBar = new PagerTouchBar(this);
+        tabBar.setOrientation(LinearLayout.HORIZONTAL);
+        tabBar.setGravity(Gravity.CENTER_VERTICAL);
+        tabBar.setBackground(Glass.panel(this));
+        tabBar.setPadding(dp(6), dp(4), dp(6), dp(4));
+        LinearLayout.LayoutParams tabLp = new LinearLayout.LayoutParams(0,
+                LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
+        tabLocal.setGravity(Gravity.CENTER);
+        tabFav.setGravity(Gravity.CENTER);
+        tabLocal.setPadding(0, dp(8), 0, dp(8));
+        tabFav.setPadding(0, dp(8), 0, dp(8));
+        tabBar.addView(tabLocal, tabLp);
+        tabBar.addView(tabFav, tabLp);
+        header.bind(pager);
+        tabBar.bind(pager);
+        LinearLayout.LayoutParams barLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        barLp.topMargin = dp(4);
+        root.addView(tabBar, barLp);
+
+        root.addView(statusView, matchWrap());
+        root.addView(pager, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f));
+        root.addView(bar, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, dp(72)));
+        apiWeb = new WebView(this);
+        dlWeb = new WebView(this);
+        root.addView(apiWeb, new LinearLayout.LayoutParams(1, 1));
+        root.addView(dlWeb, new LinearLayout.LayoutParams(1, 1));
+        setContentView(root);
+
+        searchBox.addTextChangedListener(new TextWatcher() {
+            @Override
+            public void beforeTextChanged(CharSequence s, int start, int count, int after) {
+            }
+
+            @Override
+            public void onTextChanged(CharSequence s, int start, int before, int count) {
+            }
+
+            @Override
+            public void afterTextChanged(Editable s) {
+                applyFilter();
+            }
+        });
+        // 回车/搜索键：只确认当前输入，不把焦点交给 ViewPager/列表；否则光标消失、键盘还在但打字没反应
+        searchBox.setOnEditorActionListener((v, actionId, event) -> {
+            boolean keyEnter = event != null
+                    && event.getKeyCode() == android.view.KeyEvent.KEYCODE_ENTER;
+            boolean imeEnter = actionId == android.view.inputmethod.EditorInfo.IME_ACTION_SEARCH
+                    || actionId == android.view.inputmethod.EditorInfo.IME_ACTION_DONE
+                    || actionId == android.view.inputmethod.EditorInfo.IME_ACTION_GO
+                    || actionId == android.view.inputmethod.EditorInfo.IME_ACTION_SEND
+                    || actionId == android.view.inputmethod.EditorInfo.IME_ACTION_NEXT;
+            if (!keyEnter && !imeEnter) {
+                return false;
+            }
+            Diag.log(MainActivity.this, "search enter action=" + actionId + " key="
+                    + (event == null ? 0 : event.getKeyCode()));
+            keepSearchFocus();
+            main.postDelayed(() -> Diag.log(MainActivity.this, "search enter after focus="
+                    + (searchBox != null && searchBox.hasFocus())), 180L);
+            return true;
+        });
+        searchBox.setOnKeyListener((v, keyCode, event) -> {
+            if (keyCode == android.view.KeyEvent.KEYCODE_ENTER) {
+                if (event.getAction() == android.view.KeyEvent.ACTION_DOWN) {
+                    Diag.log(MainActivity.this, "search enter key action=down");
+                    keepSearchFocus();
+                }
+                return true;
+            }
+            return false;
+        });
+        scanButton.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                startScan();
+            }
+        });
+        relogin.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                startActivity(new Intent(MainActivity.this, LoginActivity.class));
+                overridePendingTransition(R.anim.fade_fast_in, R.anim.fade_fast_out);
+            }
+        });
+        setupApiWeb();
+        setupDownloadWeb();
+        if (needLogin()) {
+            startActivity(new Intent(this, LoginActivity.class));
+            overridePendingTransition(R.anim.fade_fast_in, R.anim.fade_fast_out);
+        }
+        Deleted.load(this);
+        NameFix.load(this);
+        CacheClean.trimCovers(AccountScope.coverDir(this), 2000);
+        CacheClean.purgeNonEssential(this);
+        // 启动时按当前上限（默认 150MB）清理自动歌曲缓存：
+        // 旧版未把“当前播放音频/.part”计入上限，9.15 可能出现 205MB > 150MB；升 9.16 后立即收敛。
+        try {
+            AudioCache.trim(this);
+        } catch (Throwable ignored) {
+        }
+        loadLibrary();
+        boolean restoring = savedInstanceState != null;
+        if (restoring || PlayerService.alive()) {
+            if (scrollLocal == 0 && scrollFav == 0) {
+                android.content.SharedPreferences ui = getSharedPreferences("ui", MODE_PRIVATE);
+                scrollLocal = ui.getInt("scrollLocal", 0);
+                scrollFav = ui.getInt("scrollFav", 0);
+                tabIndex = ui.getInt("tab", tabIndex);
+            }
+            main.postDelayed(this::restoreScroll, 250);
+        } else {
+            resumeFromPrefs();
+            main.postDelayed(this::scrollToCurrentSong, 400);
+            main.postDelayed(this::scrollToCurrentSong, 1400);
+        }
+        main.postDelayed(this::prefetchCovers, 3000);
+        main.postDelayed(this::fixReversedNames, 9000);
+        applyFilter();
+        restoreLastSong();
+    }
+
+    private LinearLayout buildPlayerBar() {
+        LinearLayout bar = new LinearLayout(this);
+        bar.setOrientation(LinearLayout.HORIZONTAL);
+        bar.setGravity(Gravity.CENTER_VERTICAL);
+        bar.setPadding(dp(10), dp(8), dp(10), dp(8));
+        bar.setBackground(Glass.bottomBar(this));
+        bar.setElevation(dp(2));
+        bar.setClickable(true);
+        bar.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                locateCurrentOnReturn = true;
+                openPlayer();
+            }
+        });
+
+        barCover = new DiscView(this);
+        barCover.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                locateCurrentOnReturn = true;
+                openPlayer();
+            }
+        });
+        LinearLayout.LayoutParams coverLp = new LinearLayout.LayoutParams(dp(42), dp(42));
+        coverLp.rightMargin = dp(10);
+        bar.addView(barCover, coverLp);
+
+        LinearLayout text = new LinearLayout(this);
+        text.setOrientation(LinearLayout.VERTICAL);
+        barTitle = new TextView(this);
+        barTitle.setText("未在播放");
+        barTitle.setTextSize(15);
+        barTitle.setTextColor(ThemeKit.text(this));
+        barTitle.setSingleLine(true);
+        barSub = new TextView(this);
+        barSub.setText("选择一首歌曲");
+        barSub.setTextSize(12);
+        barSub.setTextColor(ThemeKit.sub(this));
+        barSub.setSingleLine(true);
+        text.addView(barTitle);
+        // 补充：barSub 之前只设置文案却没 add 进布局，导致没有歌词时底栏只有歌名；
+        // 加回来后：有歌词显示 KaraokeText，没歌词回落到“歌手 · 大小”。
+        text.addView(barSub);
+        barKaraoke = new KaraokeText(this);
+        barKaraoke.setTextSizeDp(12);
+        barKaraoke.setVisibility(android.view.View.GONE);
+        text.addView(barKaraoke, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+        bar.addView(text, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+
+        ImageView prevButton = iconButton(R.drawable.ic_prev);
+        prevButton.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                playPrevPublic();
+            }
+        });
+        playButton = iconButton(R.drawable.ic_play);
+        playButton.setBackground(Glass.circle(this, ThemeKit.accent(this)));
+        playButton.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                playCurrentPublic();
+            }
+        });
+        ImageView nextButton = iconButton(R.drawable.ic_next);
+        nextButton.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                playNext();
+            }
+        });
+        pressAnim(prevButton, 0xFF2A2A2A, 0xFF3E3E3E);
+        pressAnim(playButton, ThemeKit.accent(this), ThemeKit.accent(this));
+        pressAnim(nextButton, 0xFF2A2A2A, 0xFF3E3E3E);
+        LinearLayout.LayoutParams sideLp = new LinearLayout.LayoutParams(dp(36), dp(36));
+        sideLp.leftMargin = dp(3);
+        LinearLayout.LayoutParams playLp = new LinearLayout.LayoutParams(dp(48), dp(48));
+        playLp.leftMargin = dp(4);
+        playLp.rightMargin = dp(2);
+        bar.addView(prevButton, sideLp);
+        bar.addView(playButton, playLp);
+        bar.addView(nextButton, sideLp);
+        return bar;
+    }
+
+    /** 图标按钮：矢量图标 + 圆形底，ScaleType.CENTER_INSIDE 保证居中，不再用字符当图标。 */
+    private ImageView iconButton(int res) {
+        ImageView view = new ImageView(this);
+        view.setImageResource(res);
+        view.setScaleType(ImageView.ScaleType.CENTER_INSIDE);
+        view.setPadding(0, 0, 0, 0);
+        view.setBackground(Glass.circle(this, ThemeKit.isDark(this) ? 0xFF2A2A2A : 0xFFE9E9EF));
+        return view;
+    }
+
+    private void pressAnim(View view, final int normal, final int pressed) {
+        view.setOnTouchListener(new View.OnTouchListener() {
+            @Override
+            public boolean onTouch(View v, android.view.MotionEvent event) {
+                int action = event.getAction();
+                GradientDrawable bg = v.getBackground() instanceof GradientDrawable
+                        ? (GradientDrawable) v.getBackground() : null;
+                if (action == android.view.MotionEvent.ACTION_DOWN) {
+                    v.animate().scaleX(0.86f).scaleY(0.86f).setDuration(80).start();
+                    if (bg != null) {
+                        bg.setColor(pressed);
+                    }
+                } else if (action == android.view.MotionEvent.ACTION_UP
+                        || action == android.view.MotionEvent.ACTION_CANCEL) {
+                    v.animate().scaleX(1f).scaleY(1f).setDuration(140).start();
+                    if (bg != null) {
+                        bg.setColor(normal);
+                    }
+                }
+                return false;
+            }
+        });
+    }
+
+    private void stylePill(Button button, int color) {
+        GradientDrawable bg = new GradientDrawable();
+        bg.setColor(color);
+        bg.setCornerRadius(dp(18));
+        button.setBackground(bg);
+    }
+
+    private void bindBar(Song song) {
+        if (song == null) {
+            return;
+        }
+        // 记住最后一首，进程被回收后从桌面重进也能恢复封面/标题
+        getSharedPreferences("ui", MODE_PRIVATE).edit()
+                .putString("lastSongName", song.name)
+                .putString("lastSongId", song.id)
+                .putLong("lastSongSize", song.size)
+                .apply();
+        barTitle.setText(displayName(song));
+        barSub.setText(SongAdapter.formatSize(song.size));
+        if (barCover != null) {
+            barCover.setBitmap(null);
+            barCover.setTag(song.id);
+            CoverCache.load(this, song, new CoverCache.Callback() {
+                @Override
+                public void onCover(final String id, final Bitmap bitmap) {
+                    barCover.post(new Runnable() {
+                        @Override
+                        public void run() {
+                            if (id.equals(barCover.getTag())) {
+                                barCover.setBitmap(bitmap);
+                            }
+                        }
+                    });
+                }
+            });
+        }
+    }
+
+    private void playNext() {
+        // 下一首/上一首（底部播放条、播放页、通知栏）都不自动滚动主页列表：
+        // 用户可能正在滑动或看歌，强制定位会突然跳走；要定位可点底部播放条进播放页再返回（returnLocate）。
+        playNext(false);
+    }
+
+    /**
+     * @param locate 是否把主页列表滚到新歌所在行。现在自动/手动切换下一首、上一首都传 false：
+     *               用户可能正在滑动或看歌，不能被强制跳走；要定位用从播放页返回的 returnLocate。
+     */
+    private void playNext(boolean locate) {
+        Diag.log(this, "playNext mode=" + playMode() + " current=" + (pendingSong == null ? "null" : pendingSong.name)
+                + (locate ? " locate" : " no-locate"));
+        if (shown.isEmpty()) {
+            statusView.setText("没有下一首");
+            return;
+        }
+        if (playMode() == 1) {
+            // 随机播放走固定洗牌队列，和提前预取/缓存保持同一首；不再每次临时 Math.random()
+            Song next = shuffleNextSong(pendingSong, true);
+            if (next == null) {
+                statusView.setText("没有下一首");
+                return;
+            }
+            playSong(next, locate);
+            return;
+        }
+        int currentIndex = pendingSong == null ? -1 : indexOfVisible(shown, pendingSong.id);
+        int index = currentIndex >= 0 ? (currentIndex + 1) % shown.size() : 0;
+        playSong(shown.get(index), locate);
+    }
+
+    private LinearLayout.LayoutParams matchWrap() {
+        return new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+    }
+
+    private LinearLayout.LayoutParams headerButton(int widthDp) {
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                widthDp > 0 ? dp(widthDp) : LinearLayout.LayoutParams.WRAP_CONTENT, dp(36));
+        lp.leftMargin = dp(8);
+        return lp;
+    }
+
+    private int dp(int value) {
+        return (int) (value * getResources().getDisplayMetrics().density + 0.5f);
+    }
+
+    private void setupApiWeb() {
+        CookieManager cookieManager = CookieManager.getInstance();
+        cookieManager.setAcceptCookie(true);
+        cookieManager.setAcceptThirdPartyCookies(apiWeb, true);
+        WebSettings settings = apiWeb.getSettings();
+        settings.setJavaScriptEnabled(true);
+        settings.setDomStorageEnabled(true);
+        settings.setAllowFileAccess(false);
+        settings.setAllowContentAccess(false);
+        try {
+            settings.setSafeBrowsingEnabled(true);
+        } catch (Throwable ignored) {
+        }
+        settings.setMixedContentMode(WebSettings.MIXED_CONTENT_ALWAYS_ALLOW);
+        settings.setUserAgentString(LoginActivity.DESKTOP_UA);
+        apiWeb.addJavascriptInterface(new CloudBridge(), "CloudBridge");
+        apiWeb.setWebViewClient(new WebViewClient() {
+            @Override
+            public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
+                return false;
+            }
+
+            @Override
+            public void onPageStarted(WebView view, String url, android.graphics.Bitmap favicon) {
+                apiLoadFailed = false;
+                apiReady = false;
+                scanButton.setEnabled(false);
+            }
+
+            @Override
+            public void onReceivedError(WebView view, WebResourceRequest request, android.webkit.WebResourceError error) {
+                if (request != null && request.isForMainFrame()) {
+                    apiLoadFailed = true;
+                    Diag.log(MainActivity.this, "apiWeb load error code="
+                            + (error == null ? "?" : error.getErrorCode())
+                            + " desc=" + (error == null ? "?" : error.getDescription())
+                            + " host=" + (request.getUrl() == null ? "?" : request.getUrl().getHost()));
+                    scheduleApiReload();
+                }
+            }
+
+            @Override
+            public void onPageFinished(WebView view, String url) {
+                if (apiLoadFailed || url == null || url.startsWith("chrome-error://")) {
+                    // 停在 Chromium 错误页时 page 的 origin 是 null，注入 BOOTSTRAP 后 fetch 会被 CORS 拦死
+                    Diag.log(MainActivity.this, "apiWeb finished on error page url="
+                            + (url == null ? "null" : hostOf(url)) + ", skip bootstrap");
+                    scheduleApiReload();
+                    return;
+                }
+                view.evaluateJavascript(BOOTSTRAP, new android.webkit.ValueCallback<String>() {
+                    @Override
+                    public void onReceiveValue(String value) {
+                        apiReloadAttempts = 0;
+                        apiReady = true;
+                        scanButton.setEnabled(!scanning);
+            statusView.setText("已连接。" + libraryCountLabel());
+                        List<Runnable> copy = new ArrayList<Runnable>(pendingJs);
+                        pendingJs.clear();
+                        for (int i = 0; i < copy.size(); i++) {
+                            copy.get(i).run();
+                        }
+                        // 登录/回到主页后同步一次“我喜欢的”云盘名单（会把重装/新设备上的收藏恢复回来）
+                        FavoritesSync.scheduleSync(MainActivity.this);
+                    }
+                });
+            }
+        });
+        apiWeb.loadUrl("https://cloud.189.cn/");
+    }
+
+    private final Runnable apiReload = new Runnable() {
+        @Override
+        public void run() {
+            if (apiWeb == null || isFinishing() || isDestroyed()) {
+                return;
+            }
+            Diag.log(MainActivity.this, "apiWeb reload");
+            apiWeb.loadUrl("https://cloud.189.cn/");
+        }
+    };
+
+    /** apiWeb 主文档加载失败（网络抖动/启动时还没网）时退避重载，避免永远停在错误页 */
+    private void scheduleApiReload() {
+        if (apiReloadAttempts >= 6) {
+            Diag.log(this, "apiWeb reload give up attempts=" + apiReloadAttempts);
+            return;
+        }
+        long wait = 1500L * (1L << Math.min(apiReloadAttempts, 3));
+        apiReloadAttempts++;
+        Diag.log(this, "apiWeb reload in " + wait + "ms attempt=" + apiReloadAttempts);
+        main.removeCallbacks(apiReload);
+        main.postDelayed(apiReload, wait);
+    }
+
+    /**
+     * 预取当前歌的直链（只解析 URL，不下载音频文件）。
+     * 「预加载歌曲」开着时预取上/下各 2 首；关着时也预取下一首：
+     * 息屏后小米 GreezeManager 会在音频停止约 8 秒时冻结整个 App（reason=AUDIO_APP），
+     * 等播完才去 WebView 取下一首直链就会被冻到亮屏（2026-12-14 19:09 实测）。
+     * 下一首直链必须在还在播（active audio 不被冻）时就备好。
+     */
+    private void prefetchAround(Song current) {
+        if (current == null || shown.isEmpty()) {
+            preloadNextId = null;
+            return;
+        }
+        if (playMode() == 2) {
+            // 单曲循环没有“下一首”：不要按顺序预取/整首缓存列表下一首（9.11.9 顺序预载的回归）
+            preloadNextId = null;
+            prefetchQueue.clear();
+            prefetchSongId = null;
+            prefetchBusy = false;
+            return;
+        }
+        if (playMode() == 1) {
+            // 随机模式：只预取/缓存洗牌队列里的下一首，缓存走在播放前面
+            prefetchNextForAuto();
+            return;
+        }
+        int index = -1;
+        for (int i = 0; i < shown.size(); i++) {
+            if (current.id != null && current.id.equals(shown.get(i).id)) {
+                index = i;
+                break;
+            }
+        }
+        if (index < 0) {
+            preloadNextId = null;
+            return;
+        }
+        prefetchSongId = null;
+        prefetchQueue.clear();
+        prefetchBusy = false;
+        if (dlWeb != null && !mainDlPending) {
+            try {
+                dlWeb.stopLoading();
+            } catch (Throwable ignored) {
+            }
+        }
+        int size = shown.size();
+        if (size <= 1) {
+            preloadNextId = null;
+            return;
+        }
+        boolean full = preloadEnabled();
+        // 顺序播放也提前把“下一首”的整首歌写进滚动缓存（以前只有随机模式/剩≤25秒时才整首预载）：
+        // 用户随时点下一首都能直接用缓存文件，不用临时取链 + 等网络（之前会卡几秒像“暂停”）。
+        if (full) {
+            Song nextSong = shown.get((index + 1) % size);
+            preloadNextId = nextSong == null ? null : nextSong.id;
+        } else {
+            preloadNextId = null;
+        }
+        int[] offsets = full ? new int[]{1, 2, -1, -2} : new int[]{1};
+        java.util.HashSet<String> queued = new java.util.HashSet<>();
+        for (int offset : offsets) {
+            // 环形：最后一首/倒数第二首的“下 1/下 2”绕回第 1/第 2 首；
+            // 第一首/第二首的“上 1/上 2”绕到最后一首/倒数第二首。
+            int at = ((index + offset) % size + size) % size;
+            Song song = shown.get(at);
+            if (song == null || song.id == null || song.id.equals(current.id)) {
+                continue;
+            }
+            if (!queued.add(song.id)) {
+                continue;
+            }
+            Long when = urlCacheTime.get(song.id);
+            if (fastUrlIds.contains(song.id) && urlCache.containsKey(song.id) && when != null
+                    && System.currentTimeMillis() - when < URL_TTL_MS) {
+                // 直链还在有效期内、没进预取队列：也要把下一首的整首音频补进滚动缓存
+                if (full) {
+                    cacheNextAudio(song, urlCache.get(song.id));
+                }
+                continue;
+            }
+            prefetchQueue.add(song.id);
+        }
+        pumpPrefetch();
+    }
+
+    private void pumpPrefetch() {
+        if (prefetchBusy || prefetchQueue.isEmpty()) {
+            return;
+        }
+        String id = prefetchQueue.poll();
+        if (id == null) {
+            return;
+        }
+        prefetchBusy = true;
+        prefetchSongId = id;
+        prefetchSeq++;
+        Diag.log(this, "prefetch start id=" + id + " seq=" + prefetchSeq);
+        evalFetch("Q:" + id + ":" + prefetchSeq, INFO_URL + id);
+    }
+
+    private void onPrefetchQueued(String rest, String body) {
+        int colon = rest.lastIndexOf(':');
+        String id = colon > 0 ? rest.substring(0, colon) : rest;
+        Diag.log(this, "prefetch queued id=" + id + " busy=" + prefetchBusy
+                + " expect=" + prefetchSongId + " hasBody=" + (body != null));
+        if (!prefetchBusy || prefetchSongId == null || !prefetchSongId.equals(id)) {
+            return;
+        }
+        String url = extractDownloadUrl(body);
+        Diag.log(this, "prefetch queued url=" + (url == null ? "null" : hostOf(url)));
+        if (url == null || url.length() == 0) {
+            prefetchBusy = false;
+            pumpPrefetch();
+            return;
+        }
+        if (url.startsWith("//")) {
+            url = "https:" + url;
+        }
+        if (mainDlPending) {
+            // 主播放还在用 dlWeb 截获直链，预取让路：把 id 放回队首，等一会儿重来
+            prefetchBusy = false;
+            if (prefetchQueue.size() < 8) {
+                prefetchQueue.addFirst(id);
+            }
+            prefetchSongId = null;
+            main.postDelayed(new Runnable() {
+                @Override
+                public void run() {
+                    pumpPrefetch();
+                }
+            }, 1500);
+            return;
+        }
+        // 主页面被播放页压住 / 息屏时 WebView 会被挂起，下载回调要等回前台才触发；
+        // 每次 load 前必须显式 resume 一次，否则预取会卡在“prefetch queued”直到亮屏。
+        wakeWebViews();
+        dlWeb.stopLoading();
+        dlWeb.loadUrl(url);
+        final String expectedId = id;
+        final int expectedSeq = prefetchSeq;
+        main.postDelayed(new Runnable() {
+            @Override
+            public void run() {
+                if (!prefetchBusy || prefetchSongId == null || !prefetchSongId.equals(expectedId)
+                        || prefetchSeq != expectedSeq) {
+                    return;
+                }
+                Diag.log(MainActivity.this, "prefetch timeout id=" + expectedId);
+                prefetchBusy = false;
+                prefetchSongId = null;
+                if (prefetchQueue.size() < 8) {
+                    prefetchQueue.addFirst(expectedId);
+                }
+                main.postDelayed(new Runnable() {
+                    @Override
+                    public void run() {
+                        pumpPrefetch();
+                    }
+                }, 1500);
+            }
+        }, 6000);
+    }
+
+    private void setupDownloadWeb() {
+        CookieManager.getInstance().setAcceptThirdPartyCookies(dlWeb, true);
+        WebSettings settings = dlWeb.getSettings();
+        settings.setJavaScriptEnabled(true);
+        settings.setDomStorageEnabled(true);
+        settings.setAllowFileAccess(false);
+        settings.setAllowContentAccess(false);
+        try {
+            settings.setSafeBrowsingEnabled(true);
+        } catch (Throwable ignored) {
+        }
+        settings.setMixedContentMode(WebSettings.MIXED_CONTENT_ALWAYS_ALLOW);
+        settings.setUserAgentString(PlayerService.DESKTOP_UA);
+        dlWeb.setWebViewClient(new WebViewClient() {
+            @Override
+            public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
+                return false;
+            }
+        });
+        dlWeb.setDownloadListener(new android.webkit.DownloadListener() {
+            @Override
+            public void onDownloadStart(String url, String userAgent, String contentDisposition, String mimetype, long contentLength) {
+        android.util.Log.i("PlayFlow", "download " + (url == null ? "null" : url.substring(0, Math.min(60, url.length()))));
+                if (!mainDlPending && prefetchBusy && prefetchSongId != null && url != null) {
+                    fastUrlIds.remove(prefetchSongId);
+                    urlCache.put(prefetchSongId, url);
+                    urlCacheTime.put(prefetchSongId, System.currentTimeMillis());
+                    Song cachedNext = songById(prefetchSongId);
+                    prefetchBusy = false;
+                    dlWeb.stopLoading();
+                    Diag.log(MainActivity.this, "prefetch url ok " + prefetchSongId);
+                    if (cachedNext != null) {
+                        cacheNextAudio(cachedNext, url);
+                    }
+                    pumpPrefetch();
+                    return;
+                }
+                if (!mainDlPending) {
+                    // 没有主播放请求在等：这是被取消/过期的预取跳转，不能当主播放起播
+                    Diag.log(MainActivity.this, "stale download ignored host=" + hostOf(url));
+                    dlWeb.stopLoading();
+                    return;
+                }
+                mainDlPending = false;
+                dlWeb.stopLoading();
+                if (pendingSong == null || url == null || url.length() == 0) {
+                    statusView.setText("没有拿到 CDN 地址");
+                    return;
+                }
+                if (loadToken < playToken - 1) {
+                    return;
+                }
+                statusView.setText("播放：" + displayName(pendingSong));
+                bindBar(pendingSong);
+                Diag.log(MainActivity.this, "download intercepted id=" + (pendingSong == null ? "null" : pendingSong.id)
+                        + " host=" + (url == null ? "null" : hostOf(url)) + " playToken=" + playToken);
+                fastUrlIds.remove(pendingSong.id);
+                urlCache.put(pendingSong.id, url);
+                urlCacheTime.put(pendingSong.id, System.currentTimeMillis());
+                java.io.File local = AudioCache.localFile(MainActivity.this, pendingSong);
+                if (local != null) {
+                    AudioCache.touch(MainActivity.this, pendingSong);
+                    PlayerService.startPlay(MainActivity.this, local.getAbsolutePath(), pendingSong.name, pendingSong.id);
+                } else {
+                    PlayerService.startPlay(MainActivity.this, url, pendingSong.name, pendingSong.id);
+                    if (preloadEnabled()) {
+                        AudioCache.download(getApplicationContext(), pendingSong, url);
+                    }
+                }
+                prefetchAround(pendingSong);
+            }
+        });
+    }
+
+    /**
+     * 主页被播放页压在后面时，系统会把它的 WebView 当成“不可见”而挂起：
+     * 直链截获的下载回调要等主页回到前台才触发，表现就是“在封面页/歌词页点播放没反应”。
+     * 每次取直链前显式把两个 WebView 恢复一次（它们本来就是常驻的，不需要真的显示）。
+     */
+    private void wakeWebViews() {
+        try {
+            if (apiWeb != null) {
+                apiWeb.resumeTimers();
+                apiWeb.onResume();
+            }
+        } catch (Exception ignored) {
+        }
+        try {
+            if (dlWeb != null) {
+                dlWeb.resumeTimers();
+                dlWeb.onResume();
+            }
+        } catch (Exception ignored) {
+        }
+    }
+
+    /** 日志里只记主机名，不把签名串写进去 */
+    private static String hostOf(String url) {
+        if (url == null) {
+            return "null";
+        }
+        try {
+            int start;
+            if (url.contains("://")) {
+                start = url.indexOf("://") + 3;
+            } else if (url.startsWith("//")) {
+                start = 2;
+            } else {
+                start = 0;
+            }
+            int slash = url.indexOf('/', start);
+            String host = slash > 0 ? url.substring(start, slash) : url.substring(Math.min(start, url.length()));
+            int q = host.indexOf('?');
+            if (q >= 0) {
+                host = host.substring(0, q);
+            }
+            return host;
+        } catch (Exception e) {
+            return "?";
+        }
+    }
+
+    private interface NativeCallback {
+        void onResult(String url, String error);
+    }
+
+    /**
+     * 不依赖 WebView 的取链：用 WebView 同一份 Cookie 调 getFileInfo 接口，
+     * 再原生跟随 downloadFile.action 的 302 到最终 CDN 地址。
+     * 息屏时 Chromium 会挂起后台页面的 fetch，这条路径不受影响。
+     */
+    private void nativeResolve(final Song song, final NativeCallback cb) {
+        nativeResolveId(song == null ? null : song.id, cb);
+    }
+
+    private void nativeResolveId(final String songId, final NativeCallback cb) {
+        if (songId == null || songId.length() == 0) {
+            cb.onResult(null, "no song");
+            return;
+        }
+        new Thread(new Runnable() {
+            @Override
+            public void run() {
+                String finalUrl = null;
+                String err = null;
+                try {
+                    finalUrl = CloudUrlResolver.resolve(MainActivity.this.getApplicationContext(), songId);
+                } catch (Throwable t) {
+                    err = t.getClass().getSimpleName() + " " + t.getMessage();
+                }
+                final String fn = finalUrl;
+                final String fe = err;
+                main.post(new Runnable() {
+                    @Override
+                    public void run() {
+                        cb.onResult(fn, fe);
+                    }
+                });
+            }
+        }, "nativeResolve").start();
+    }
+
+    /** 没带 x-obs-traffic-limit 的更好；都带的话取限速值更大的 */
+    private static boolean betterUrl(String candidate, String current) {
+        if (candidate == null) {
+            return false;
+        }
+        if (current == null) {
+            return true;
+        }
+        long a = trafficLimitOf(candidate);
+        long b = trafficLimitOf(current);
+        if (a < 0 && b >= 0) {
+            return true;
+        }
+        if (a >= 0 && b < 0) {
+            return false;
+        }
+        if (a < 0 && b < 0) {
+            return false;
+        }
+        return a > b;
+    }
+
+    private static long trafficLimitOf(String url) {
+        String v = queryValue(url, "x-obs-traffic-limit");
+        if (v == null || v.length() == 0 || "-".equals(v)) {
+            return -1L;
+        }
+        try {
+            return Long.parseLong(v);
+        } catch (Exception e) {
+            return -1L;
+        }
+    }
+
+    private static String httpGetText(String url, String cookies, String ua) throws Exception {
+        HttpURLConnection conn = null;
+        InputStream in = null;
+        try {
+            conn = (HttpURLConnection) new URL(url).openConnection();
+            conn.setConnectTimeout(8000);
+            conn.setReadTimeout(8000);
+            conn.setRequestProperty("User-Agent", ua);
+            conn.setRequestProperty("Accept", "application/json;charset=UTF-8");
+            conn.setRequestProperty("Referer", "https://cloud.189.cn/");
+            if (cookies != null && cookies.length() > 0) {
+                conn.setRequestProperty("Cookie", cookies);
+            }
+            int code = conn.getResponseCode();
+            if (code != 200) {
+                throw new IllegalStateException("http " + code);
+            }
+            in = conn.getInputStream();
+            ByteArrayOutputStream out = new ByteArrayOutputStream();
+            byte[] buf = new byte[16 * 1024];
+            int n;
+            while ((n = in.read(buf)) > 0) {
+                out.write(buf, 0, n);
+                if (out.size() > 512 * 1024) {
+                    break;
+                }
+            }
+            return new String(out.toByteArray(), StandardCharsets.UTF_8);
+        } finally {
+            try {
+                if (in != null) {
+                    in.close();
+                }
+            } catch (Exception ignored) {
+            }
+            if (conn != null) {
+                conn.disconnect();
+            }
+        }
+    }
+
+    private String resolveRedirectNative(String url, String cookies, String ua) throws Exception {
+        String current = stripLimitRate(url);
+        for (int hop = 0; hop < 6; hop++) {
+            HttpURLConnection conn = null;
+            InputStream in = null;
+            try {
+                conn = (HttpURLConnection) new URL(current).openConnection();
+                // Java 默认不跟随 https→http 的 302，而云盘下载会跳到 http://cloudcube…，必须手动跟
+                conn.setInstanceFollowRedirects(false);
+                conn.setConnectTimeout(8000);
+                conn.setReadTimeout(8000);
+                conn.setRequestProperty("User-Agent", ua);
+                conn.setRequestProperty("Referer", "https://cloud.189.cn/");
+                if (cookies != null && cookies.length() > 0) {
+                    conn.setRequestProperty("Cookie", cookies);
+                }
+                int code = conn.getResponseCode();
+                String location = conn.getHeaderField("Location");
+                String next = null;
+                if (location != null && location.length() > 0) {
+                    try {
+                        next = new URL(new URL(current), location).toString();
+                    } catch (Exception ignored) {
+                    }
+                }
+                String rawLimit = queryValue(next, "limitrate");
+                if (next != null) {
+                    next = stripLimitRate(next);
+                }
+                Diag.log(this, "native http code=" + code + " from=" + hostOf(current)
+                        + " to=" + (next == null ? "null" : hostOf(next))
+                        + " limitrate=" + rawLimit);
+                if (code >= 300 && code < 400 && next != null && !next.equals(current)) {
+                    current = next;
+                    if (!current.contains("downloadFile.action")) {
+                        return current;
+                    }
+                    continue;
+                }
+                if (code != 200 && code != 206) {
+                    return null;
+                }
+                if (!current.equals(url)) {
+                    return current;
+                }
+                // 没跳转：可能是 HTML/JS 跳转页或错误 JSON；读一点响应体（日志去掉查询串）
+                in = conn.getInputStream();
+                ByteArrayOutputStream out = new ByteArrayOutputStream();
+                byte[] buf = new byte[8192];
+                int n;
+                int total = 0;
+                while (total < 32768 && (n = in.read(buf)) > 0) {
+                    out.write(buf, 0, n);
+                    total += n;
+                }
+                String body = new String(out.toByteArray(), StandardCharsets.UTF_8);
+                String preview = body.replaceAll("\\?[^\\s\"'<>]*", "?…").replace("\n", " ");
+                if (preview.length() > 200) {
+                    preview = preview.substring(0, 200);
+                }
+                Diag.log(this, "native body=" + preview);
+                java.util.regex.Matcher m = java.util.regex.Pattern
+                        .compile("https?://[^\\s\"'<>]+").matcher(body);
+                while (m.find()) {
+                    String cand = m.group();
+                    if (cand.contains("cloudcube") || cand.contains(".mp3")) {
+                        return cand;
+                    }
+                }
+                return null;
+            } finally {
+                try {
+                    if (in != null) {
+                        in.close();
+                    }
+                } catch (Exception ignored) {
+                }
+                if (conn != null) {
+                    conn.disconnect();
+                }
+            }
+        }
+        return null;
+    }
+
+    private void evalFetch(final String id, final String url) {
+        android.util.Log.i("PlayFlow", "fetch " + id);
+        if (!id.startsWith("L:")) {
+            Diag.log(this, "evalFetch " + id + " apiReady=" + apiReady + " scan=" + scanning);
+        }
+        wakeWebViews();
+        Runnable task = new Runnable() {
+            @Override
+            public void run() {
+                if (apiWeb == null || isFinishing() || isDestroyed()) {
+                    return;
+                }
+                String js = "window.__cmFetch(" + JSONObject.quote(id) + "," + JSONObject.quote(url) + ");";
+                apiWeb.evaluateJavascript(js, null);
+            }
+        };
+        if (apiReady) {
+            task.run();
+        } else {
+            pendingJs.add(task);
+        }
+    }
+
+    private void startScan() {
+        if (!apiReady || scanning) {
+            statusView.setText(apiReady ? "正在扫描" : "云盘页面还没就绪");
+            return;
+        }
+        scanning = true;
+        scanHadError = false;
+        scanStartMs = android.os.SystemClock.uptimeMillis();
+        scanPages = 0;
+        Diag.log(this, "scan start folders=1 queue=" + scanQueue.size());
+        scanButton.setEnabled(false);
+        inFlight = 0;
+        found.clear();
+        scanQueue.clear();
+        seenFolders.clear();
+        seenSizes.clear();
+        // 保留旧曲库时先把旧 id 种子放进 allIds：新扫到的旧歌不会重复 add，
+        // 新歌会边扫边加；扫描完整成功后再用 found 整体替换。
+        allIds.clear();
+        for (Song oldSong : all) {
+            if (oldSong != null && oldSong.id != null) {
+                allIds.add(oldSong.id);
+            }
+        }
+        enqueueFolder("-11");
+        statusView.setText("扫描中：已找到 0 首");
+        ScanService.start(this);
+        if (apiWeb != null) { apiWeb.resumeTimers(); }
+        main.removeCallbacks(keepAlive);
+        main.post(keepAlive);
+        pumpSoon();
+    }
+
+    private final Runnable keepAlive = new Runnable() {
+        @Override
+        public void run() {
+            if (!scanning) {
+                return;
+            }
+            // 每秒调一次 WebView.onResume() 会持续打断渲染，扫描时滑动很卡；
+            // 只保留轻量的 resumeTimers，并降到 2.5 秒一次
+            if (apiWeb != null) { apiWeb.resumeTimers(); }
+            main.postDelayed(this, 2500);
+        }
+    };
+
+    private void enqueueFolder(String folderId) {
+        if (folderId == null || folderId.length() == 0) {
+            return;
+        }
+        if (!seenFolders.add(folderId)) {
+            return;
+        }
+        scanQueue.add(new ScanTask(folderId, 1));
+    }
+
+    /**
+     * 让出一帧再派发下一页：扫描时每个回调都要 JSON 解析一整页，
+     * 如果回调里同步 pump() 下一条，主线程会被请求-解析循环占满，滑动就一顿一顿的。
+     */
+    private boolean pumpPending;
+
+    private void pumpSoon() {
+        if (pumpPending || !scanning) {
+            return;
+        }
+        pumpPending = true;
+        main.postDelayed(new Runnable() {
+            @Override
+            public void run() {
+                pumpPending = false;
+                pump();
+            }
+        }, 16);
+    }
+
+    private void pump() {
+        if (!scanning) {
+            return;
+        }
+        while (inFlight < MAX_IN_FLIGHT && !scanQueue.isEmpty()) {
+            ScanTask task = scanQueue.removeFirst();
+            inFlight++;
+            evalFetch("L:" + task.folderId + ":" + task.page,
+                    String.format(java.util.Locale.US, LIST_URL, task.page, task.folderId));
+        }
+        if (inFlight == 0 && scanQueue.isEmpty()) {
+            finishScan();
+        }
+    }
+
+    private void onListPage(String folderId, int page, String body) {
+        long pageStart = android.os.SystemClock.uptimeMillis();
+        int itemsInPage = 0;
+        int newSongs = 0;
+        int prevFound = found.size();
+        inFlight = Math.max(0, inFlight - 1);
+        if (!scanning) {
+            return;
+        }
+        if (body != null && body.indexOf("InvalidSessionKey") >= 0) {
+            scanning = false;
+            main.removeCallbacks(keepAlive);
+            scanQueue.clear();
+            scanButton.setEnabled(apiReady);
+            ScanService.stop(this);
+            statusView.setText("会话失效（InvalidSessionKey），请重新登录");
+            return;
+        }
+        boolean shortPage = true;
+        try {
+            JSONObject root = new JSONObject(body == null ? "{}" : body);
+            JSONObject ao = root.optJSONObject("fileListAO");
+            if (ao == null || ao.optJSONArray("fileList") == null) {
+                // 空 body / 错误 JSON / 缺 fileListAO 不能当成“空目录”，否则不完整的结果会覆盖旧曲库
+                Diag.log(this, "scanPage incomplete folder=" + folderId + " page=" + page
+                        + " bodyLen=" + (body == null ? -1 : body.length()));
+                scanHadError = true;
+            }
+            JSONArray folders = ao == null ? null : ao.optJSONArray("folderList");
+            if (folders != null) {
+        android.util.Log.i(TAG_G, "folderList=" + folders.length() + " parent=" + folderId);
+                for (int i = 0; i < folders.length(); i++) {
+                    JSONObject folder = folders.optJSONObject(i);
+                    if (folder == null) {
+                        continue;
+                    }
+                    String fid = itemId(folder);
+                    if (fid.length() > 0) {
+                        enqueueFolder(fid);
+                    }
+                }
+            }
+            JSONArray list = ao == null ? null : ao.optJSONArray("fileList");
+            int count = ao == null ? -1 : ao.optInt("count", -1);
+            int len = list == null ? 0 : list.length();
+            shortPage = len < PAGE_SIZE;
+            if (count >= 0 && page * PAGE_SIZE >= count) {
+                shortPage = true;
+            }
+            if (list != null) {
+                for (int i = 0; i < list.length(); i++) {
+                    JSONObject item = list.optJSONObject(i);
+                    if (item == null) {
+                        continue;
+                    }
+                    String id = itemId(item);
+                    if (isFolderItem(item)) {
+                        enqueueFolder(id);
+                        continue;
+                    }
+                    String name = item.optString("name", "");
+                    if (name.length() == 0) {
+                        name = item.optString("fileName", "");
+                    }
+                    if (!isAudioName(name) || id.length() == 0) {
+                        continue;
+                    }
+                    long size = item.optLong("size", 0L);
+                    if (size >= MIN_SONG && size <= MAX_SONG
+                            && !Deleted.contains(id, name, size)) {
+                    Song scanned = new Song(id, name, size);
+                    NameFix.apply(scanned);
+                    found.put(id, scanned);
+                }
+            scheduleStream();
+                }
+            }
+        } catch (Exception e) {
+            // 解析失败以前被当成“到末页”静默了：表现为扫描少一批歌却没有任何提示。
+            // 现在至少留一条日志（目录 + 页码 + 异常），排障时能看出是哪一页坏了。
+            android.util.Log.w(TAG_G, "list page parse failed folder=" + folderId + " page=" + page, e);
+            Diag.log(this, "scanPage parse failed folder=" + folderId + " page=" + page
+                    + " " + e.getClass().getSimpleName());
+            shortPage = true;
+            scanHadError = true;
+        }
+        if (!shortPage) {
+            scanQueue.add(new ScanTask(folderId, page + 1));
+        }
+        statusView.setText("扫描中：已找到 " + found.size() + " 首");
+        scanPages++;
+        long pageCost = android.os.SystemClock.uptimeMillis() - pageStart;
+        if (Diag.verbose(this) || pageCost >= 20) {
+            Diag.log(this, "scanPage f=" + folderId + " p=" + page
+                    + " new=" + (found.size() - prevFound) + " total=" + found.size()
+                    + " q=" + scanQueue.size() + " inflight=" + inFlight
+                    + " short=" + shortPage + " cost=" + pageCost + "ms"
+                    + (pageCost >= 20 ? " SLOW" : ""));
+        }
+        pumpSoon();
+    }
+
+    private boolean isFolderItem(JSONObject item) {
+        if (item.optBoolean("isFolder", false) || item.optInt("isFolder", 0) == 1) {
+            return true;
+        }
+        String flag = item.optString("isFolder", "");
+        return "1".equals(flag) || "true".equalsIgnoreCase(flag);
+    }
+
+    private String itemId(JSONObject item) {
+        String id = item.optString("id", "");
+        if (id.length() == 0) {
+            long numeric = item.optLong("id", 0L);
+            if (numeric != 0L) {
+                id = Long.toString(numeric);
+            }
+        }
+        return id;
+    }
+
+    private void onListError(String id, String message) {
+        inFlight = Math.max(0, inFlight - 1);
+        if (message != null && message.indexOf("InvalidSessionKey") >= 0) {
+            scanning = false;
+            scanHadError = true;
+            scanQueue.clear();
+            scanButton.setEnabled(apiReady);
+            ScanService.stop(this);
+            statusView.setText("会话失效，请重新登录");
+            return;
+        }
+        scanHadError = true;
+        statusView.setText("扫描中：已找到 " + found.size() + " 首");
+        pumpSoon();
+    }
+
+    private void finishScan() {
+        if (!scanning) {
+            return;
+        }
+        scanning = false;
+        main.removeCallbacks(keepAlive);
+        scanButton.setEnabled(apiReady);
+        if (scanHadError) {
+            // 有目录页失败/解析失败：旧曲库保持不动，不能用不完整结果覆盖
+            try {
+                ScanService.stop(this);
+            } catch (Throwable ignored) {
+            }
+            statusView.setText("扫描未完整（部分目录失败），曲库未改动，可再扫描一次");
+            Diag.log(this, "scan incomplete, keep old library=" + all.size()
+                    + " found=" + found.size());
+            refreshDownloadStates();
+            return;
+        }
+        all.clear();
+        all.addAll(found.values());
+        // 扫描过程中可能收到云同步的删除事件：按最新 Deleted 名单过滤（9.9.8）
+        for (int i = all.size() - 1; i >= 0; i--) {
+            Song scannedSong = all.get(i);
+            if (Deleted.contains(scannedSong.id, scannedSong.name, scannedSong.size)) {
+                all.remove(i);
+            }
+        }
+        rememberScanOrder();
+        java.util.Comparator<Song> finishCmp = sortComparator();
+        if (finishCmp != null) {
+            java.util.Collections.sort(all, finishCmp);
+        }
+        Favorite.migrateLegacy(this, all);
+        invalidateGroupTokens();
+        for (Song song : found.values()) {
+            allIds.add(song.id);
+        }
+        // 即使是合法空库也要刷新+落盘，不能只清内存列表而保留旧曲库/旧列表
+        saveLibrary();
+        applyFilter();
+        refreshDownloadStates();
+        statusView.setText("扫描完成，共 " + all.size() + " 首");
+        consumeReturnLocate();
+        Diag.log(this, "scan done songs=" + all.size() + " pages=" + scanPages
+                + " took=" + (android.os.SystemClock.uptimeMillis() - scanStartMs) + "ms");
+        final android.content.Context appCtx = getApplicationContext();
+        new Thread(new Runnable() {
+            @Override
+            public void run() {
+                CacheClean.trimIfHuge(appCtx);
+            }
+        }).start();
+        CacheClean.trimCovers(AccountScope.coverDir(this), 2000);
+        CacheClean.purgeNonEssential(this);
+        ScanService.finish(this, all.size());
+        FavoritesSync.scheduleSync(this);
+    }
+
+    private boolean preloadEnabled() {
+        return getSharedPreferences("ui", MODE_PRIVATE).getBoolean("preload", true);
+    }
+
+    /**
+     * 列表右侧下载键：未下载→开始；下载中→暂停；已暂停/有 .part→断点继续。
+     */
+    private void onDownloadButtonClicked(final Song song) {
+        if (song == null) {
+            return;
+        }
+        Downloads.Info info = Downloads.info(song);
+        if (info.state == Downloads.STATE_DOWNLOADING) {
+            Downloads.pause(song);
+            statusView.setText("已暂停下载：" + displayName(song));
+            updateDownloadViews();
+            Diag.log(this, "download pause " + song.name);
+            return;
+        }
+        if (AudioCache.hasDownloaded(this, song)) {
+            refreshDownloadStates();
+            return;
+        }
+        java.io.File part = AudioCache.downloadPartFile(this, song);
+        boolean resuming = info.state == Downloads.STATE_PAUSED
+                || (part != null && part.exists() && part.length() > 0);
+        String initialUrl = null;
+        Long when = urlCacheTime.get(song.id);
+        if (fastUrlIds.contains(song.id) && when != null
+                && System.currentTimeMillis() - when < URL_TTL_MS) {
+            initialUrl = urlCache.get(song.id);
+        }
+        statusView.setText((resuming ? "继续下载：" : "正在下载：") + displayName(song));
+        Downloads.start(this, song, initialUrl);
+        updateDownloadViews();
+        Diag.log(this, (resuming ? "download resume " : "download start ") + song.name);
+    }
+
+    /** 只更新可见行的下载进度/按钮，不触发整行重绑。 */
+    private void updateDownloadViews() {
+        syncPageRefs();
+        if (adapterLocal != null) {
+            adapterLocal.updateVisibleDownload(listLocal);
+        }
+        if (adapterFav != null) {
+            adapterFav.updateVisibleDownload(listFav);
+        }
+    }
+
+    /** 下载完成后或本地文件夹里的文件变化后，重绑可见行，让下载图标/对号立即更新。 */
+    private void refreshDownloadStates() {
+        syncPageRefs();
+        if (adapterLocal != null) {
+            adapterLocal.notifyDataSetChanged();
+        }
+        if (adapterFav != null) {
+            adapterFav.notifyDataSetChanged();
+        }
+        if (listLocal != null) {
+            listLocal.invalidateViews();
+        }
+        if (listFav != null) {
+            listFav.invalidateViews();
+        }
+    }
+
+    private void scheduleDownloadBadgeRefresh() {
+        main.removeCallbacks(downloadBadgeRefresh);
+        main.postDelayed(downloadBadgeRefresh, 120);
+    }
+
+    @SuppressWarnings("deprecation")
+    private void startLocalFileObservers() {
+        stopLocalFileObservers();
+        final int mask = android.os.FileObserver.CLOSE_WRITE
+                | android.os.FileObserver.DELETE
+                | android.os.FileObserver.MOVED_FROM
+                | android.os.FileObserver.MOVED_TO
+                | android.os.FileObserver.CREATE;
+        File[] dirs;
+        try {
+            dirs = new File[]{AudioCache.dir(this), AudioCache.downloadDir(this)};
+        } catch (Throwable t) {
+            Diag.log(this, "file observer dirs fail " + t);
+            return;
+        }
+        localFileObservers = new android.os.FileObserver[dirs.length];
+        for (int i = 0; i < dirs.length; i++) {
+            try {
+                android.os.FileObserver observer = new android.os.FileObserver(
+                        dirs[i].getAbsolutePath(), mask) {
+                    @Override
+                    public void onEvent(int event, String path) {
+                        scheduleDownloadBadgeRefresh();
+                    }
+                };
+                observer.startWatching();
+                localFileObservers[i] = observer;
+            } catch (Throwable t) {
+                Diag.log(this, "file observer start fail " + t);
+            }
+        }
+    }
+
+    private void stopLocalFileObservers() {
+        if (localFileObservers == null) {
+            return;
+        }
+        for (android.os.FileObserver observer : localFileObservers) {
+            if (observer != null) {
+                try {
+                    observer.stopWatching();
+                } catch (Throwable ignored) {
+                }
+            }
+        }
+        localFileObservers = null;
+    }
+
+    private void playSong(Song song) {
+        playSong(song, true);
+    }
+
+    private void playSong(Song song, boolean locate) {
+        Diag.log(this, "playSong " + (song == null ? "null" : song.name));
+        android.util.Log.i("PlayFlow", "playSong " + song.name + " token=" + (playToken + 1));
+        Song previous = pendingSong;
+        playToken++;
+        nativePlaybackToken = -1;
+        playRequestAt = System.currentTimeMillis();
+        prefetchBusy = false;
+        prefetchQueue.clear();
+        prefetchSongId = null;
+        mainDlPending = false;
+        // 把上一首/上一次预取还在加载的 WebView 停掉，减少迟到 DownloadListener 串到新请求
+        if (dlWeb != null) {
+            try {
+                dlWeb.stopLoading();
+            } catch (Throwable ignored) {
+            }
+        }
+        pendingSong = song;
+        // 切到新歌时清掉全局歌词轴：MainActivity 底部播放条的 LyricLive 还留着上一首的词表，
+        // 新歌位置一旦越过旧时间戳就会显示旧歌词；清空后等新歌歌词加载完再填。
+        if (song == null || previous == null || previous.id == null || song.id == null
+                || !previous.id.equals(song.id)) {
+            LyricLive.clear();
+            LyricLive.offset = 0;
+        }
+        // 底栏歌词不必等打开播放页：切歌即从账号级缓存读当前歌的歌词（chosen_lyric / meta/<id>.lrc）
+        LyricLive.ensureFromCache(this, song);
+        // 本地已有（手动下载优先，其次歌曲缓存）就直接起播，不再等 WebView 取链
+        java.io.File local = AudioCache.localFile(this, song);
+        if (local != null) {
+            AudioCache.touch(this, song);
+            bindBar(song);
+            statusView.setText("播放：" + displayName(song));
+            PlayerService.startPlay(MainActivity.this, local.getAbsolutePath(), song.name, song.id);
+            if (locate) {
+                scrollToCurrentSong();
+            }
+            prefetchAround(song);
+            return;
+        }
+        String cached = urlCache.get(song.id);
+        Long when = urlCacheTime.get(song.id);
+        if (cached != null && when != null && fastUrlIds.contains(song.id)
+                && System.currentTimeMillis() - when < URL_TTL_MS) {
+            bindBar(song);
+            statusView.setText("播放：" + displayName(song));
+            PlayerService.startPlay(MainActivity.this, cached, song.name, song.id);
+            if (preloadEnabled()) {
+                AudioCache.download(getApplicationContext(), song, cached);
+            }
+            if (locate) {
+                scrollToCurrentSong();
+            }
+            prefetchAround(song);
+            return;
+        }
+        if (retryCount == 0) {
+            retryCount = 0;
+        }
+        if (locate) {
+            scrollToCurrentSong();
+        }
+        bindBar(song);
+        statusView.setText("获取直链：" + song.name);
+        final int token = playToken;
+        final Song target = song;
+        // 原生取链优先：网页“下载”接口拿到的 fileDownloadUrl 是真正直链（不再走 50KB/s 的
+        // downloadFile.action 跳转），且不依赖 WebView，息屏/后台也能用；2.5 秒没结果再让 WebView 兜底
+        Diag.log(this, "playSong native first " + song.name);
+        nativeResolve(target, new NativeCallback() {
+            @Override
+            public void onResult(String url, String error) {
+                if (token != playToken) {
+                    return;
+                }
+                if (url != null && url.length() > 0) {
+                    if (urlInfoToken == token || webviewFetchToken == token) {
+                        return;
+                    }
+                    Diag.log(MainActivity.this, "native play ok host=" + hostOf(url));
+                    fastUrlIds.add(target.id);
+                    urlCache.put(target.id, url);
+                    urlCacheTime.put(target.id, System.currentTimeMillis());
+                    nativePlaybackToken = token;
+                    bindBar(target);
+                    statusView.setText("播放：" + displayName(target));
+                    PlayerService.startPlay(MainActivity.this, url, target.name, target.id);
+                    if (preloadEnabled()) {
+                        AudioCache.download(getApplicationContext(), target, url);
+                    }
+                    prefetchAround(target);
+                    return;
+                }
+                Diag.log(MainActivity.this, "native play fail " + error + " -> webview");
+                webViewFetchForPlay(token, target);
+            }
+        });
+        main.postDelayed(new Runnable() {
+            @Override
+            public void run() {
+                webViewFetchForPlay(token, target);
+            }
+        }, 2500);
+    }
+
+    /** WebView 兜底取链（原生接口失败或超时 2.5 秒后才用） */
+    private void webViewFetchForPlay(final int token, final Song target) {
+        if (apiWeb == null || isFinishing() || isDestroyed()
+                || token != playToken || nativePlaybackToken == token || urlInfoToken == token
+                || webviewFetchToken == token) {
+            return;
+        }
+        webviewFetchToken = token;
+        Diag.log(this, "playSong webview fetch " + target.name);
+        evalFetch("I:" + target.id, INFO_URL + target.id);
+    }
+
+    /**
+     * 服务播放中遇到 403 / 断流：直链过期了，丢掉缓存重新走一遍取链流程。
+     * 播放位置由 PlayerService.resumeSeekMs/resumeTitle 在 onEngineReady 里续上。
+     */
+    public void refreshUrlFromService() {
+        main.post(new Runnable() {
+            @Override
+            public void run() {
+                final Song song = pendingSong;
+                if (song == null) {
+                    Diag.log(MainActivity.this, "service refresh skipped: no pendingSong");
+                    return;
+                }
+                urlCache.remove(song.id);
+                urlCacheTime.remove(song.id);
+                Diag.log(MainActivity.this, "service refresh url " + song.name);
+                final int token = playToken;
+                nativeResolve(song, new NativeCallback() {
+                    @Override
+                    public void onResult(String url, String error) {
+                        if (token != playToken || pendingSong == null
+                                || pendingSong.id == null || !pendingSong.id.equals(song.id)) {
+                            // 等结果期间用户已经切歌/点了播放，别用旧结果抢回来
+                            return;
+                        }
+                        if (url != null && url.length() > 0) {
+                            Diag.log(MainActivity.this, "service refresh native ok host=" + hostOf(url));
+                            fastUrlIds.add(song.id);
+                            urlCache.put(song.id, url);
+                            urlCacheTime.put(song.id, System.currentTimeMillis());
+                            bindBar(song);
+                            statusView.setText("播放：" + displayName(song));
+                            // 断流重试/刷新直链：保留暂停意图，不触发“暂停中自动播放”
+                            PlayerService.startPlayKeepPause(MainActivity.this, url, song.name, song.id);
+                            return;
+                        }
+                        Diag.log(MainActivity.this, "service refresh native fail " + error + " -> webview");
+                        // 自动重连/恢复路径不能把主页列表跳走（用户可能正在看歌）
+                        playSong(song, false);
+                    }
+                });
+            }
+        });
+    }
+
+    private void onInfo(String id, String body) {
+        android.util.Log.i("PlayFlow", "onInfo " + id + " body=" + (body == null ? "null" : body.substring(0, Math.min(200, body.length()))));
+        String downloadUrl = extractDownloadUrl(body);
+        Diag.log(this, "onInfo id=" + id + " hasUrl=" + (downloadUrl != null && downloadUrl.length() > 0)
+                + " len=" + (body == null ? 0 : body.length()));
+        if (pendingSong == null || !pendingSong.id.equals(id)) {
+            return;
+        }
+        if (nativePlaybackToken == playToken) {
+            Diag.log(this, "onInfo skipped: native already started " + id);
+            return;
+        }
+        urlInfoToken = playToken;
+        if (body != null && body.indexOf("InvalidSessionKey") >= 0) {
+            statusView.setText("会话失效，请重新登录");
+            return;
+        }
+        if (downloadUrl == null || downloadUrl.length() == 0) {
+            statusView.setText("没有 downloadUrl");
+            return;
+        }
+        if (downloadUrl.startsWith("//")) {
+            downloadUrl = "https:" + downloadUrl;
+        }
+        statusView.setText("打开直链以截获 CDN…");
+        dlWeb.stopLoading();
+        // 主播放取链优先：把可能还在跑的直链预取停掉，免得下载回调串台
+        prefetchBusy = false;
+        prefetchQueue.clear();
+        prefetchSongId = null;
+        mainDlPending = true;
+        loadToken = playToken;
+        wakeWebViews();
+        dlWeb.loadUrl(downloadUrl);
+        // 冷启动时 WebView 可能还没就绪，第一次 load 不一定触发下载回调；4 秒没起播就再拉一次
+        final String firstUrl = downloadUrl;
+        final int tokenAtSchedule = playToken;
+        main.postDelayed(new Runnable() {
+            @Override
+            public void run() {
+                if (playToken == tokenAtSchedule && loadToken == tokenAtSchedule
+                        && pendingSong != null && !PlayerService.hasPrepared()) {
+                    Diag.log(MainActivity.this, "download timeout, reload once");
+                    dlWeb.stopLoading();
+                    dlWeb.loadUrl(firstUrl);
+                    // 再给一次机会；6 秒还没截获就放开预取，别让预取一直重排
+                    main.postDelayed(new Runnable() {
+                        @Override
+                        public void run() {
+                            if (playToken == tokenAtSchedule && !PlayerService.hasPrepared()) {
+                                mainDlPending = false;
+                            }
+                        }
+                    }, 6000);
+                }
+            }
+        }, 4000);
+    }
+
+    private String extractDownloadUrl(String body) {
+        if (body == null || body.length() == 0) {
+            return null;
+        }
+        try {
+            JSONObject root = new JSONObject(body);
+            String direct = root.optString("downloadUrl", "");
+            if (direct.length() > 0) {
+                return direct;
+            }
+            Iterator<String> keys = root.keys();
+            while (keys.hasNext()) {
+                Object value = root.opt(keys.next());
+                if (value instanceof JSONObject) {
+                    String nested = ((JSONObject) value).optString("downloadUrl", "");
+                    if (nested.length() > 0) {
+                        return nested;
+                    }
+                }
+            }
+        } catch (Exception ignored) {
+        }
+        int key = body.indexOf("\"downloadUrl\"");
+        if (key < 0) {
+            return null;
+        }
+        int colon = body.indexOf(':', key);
+        int quote = body.indexOf('"', colon + 1);
+        int end = quote < 0 ? -1 : body.indexOf('"', quote + 1);
+        if (quote >= 0 && end > quote) {
+            return body.substring(quote + 1, end);
+        }
+        return null;
+    }
+
+    private String extractFileDownloadUrl(String body) {
+        if (body == null || body.length() == 0) {
+            return null;
+        }
+        try {
+            JSONObject root = new JSONObject(body);
+            String direct = root.optString("fileDownloadUrl", "");
+            if (direct.length() > 0) {
+                return direct;
+            }
+            JSONObject data = root.optJSONObject("data");
+            if (data != null) {
+                String nested = data.optString("fileDownloadUrl", "");
+                if (nested.length() > 0) {
+                    return nested;
+                }
+            }
+            Iterator<String> keys = root.keys();
+            while (keys.hasNext()) {
+                Object value = root.opt(keys.next());
+                if (value instanceof JSONObject) {
+                    String nested = ((JSONObject) value).optString("fileDownloadUrl", "");
+                    if (nested.length() > 0) {
+                        return nested;
+                    }
+                }
+            }
+        } catch (Exception ignored) {
+        }
+        int key = body.indexOf("\"fileDownloadUrl\"");
+        if (key < 0) {
+            return null;
+        }
+        int colon = body.indexOf(':', key);
+        int quote = body.indexOf('"', colon + 1);
+        int end = quote < 0 ? -1 : body.indexOf('"', quote + 1);
+        if (quote >= 0 && end > quote) {
+            return body.substring(quote + 1, end);
+        }
+        return null;
+    }
+
+    private static String queryValue(String url, String key) {
+        if (url == null) {
+            return "-";
+        }
+        String k = key + "=";
+        int i = url.indexOf(k);
+        if (i < 0) {
+            return "-";
+        }
+        int end = url.indexOf('&', i + k.length());
+        return url.substring(i + k.length(), end < 0 ? url.length() : end);
+    }
+
+    /** 去掉 URL 查询串里的 limitrate 参数（天翼云盘用它限带宽） */
+    private static String stripLimitRate(String url) {
+        if (url == null) {
+            return null;
+        }
+        String out = url.replaceAll("(?i)&limitrate=[^&]*", "");
+        out = out.replaceAll("(?i)\\?limitrate=[^&]*&", "?");
+        out = out.replaceAll("(?i)\\?limitrate=[^&]*$", "");
+        return out;
+    }
+
+    private boolean isAudioName(String name) {
+        if (name == null) {
+            return false;
+        }
+        String lower = name.toLowerCase(java.util.Locale.US);
+        return lower.endsWith(".mp3")
+                || lower.endsWith(".flac")
+                || lower.endsWith(".wav")
+                || lower.endsWith(".m4a")
+                || lower.endsWith(".aac")
+                || lower.endsWith(".ogg")
+                || lower.endsWith(".wma")
+                || lower.endsWith(".ape")
+                || lower.endsWith(".opus");
+    }
+
+    /** 打开整理/合并后实际显示的曲目数（规则与 fillPage 完全一致）。 */
+    private int visibleCount() {
+        boolean organize = Organize.enabled(this);
+        boolean mergeSameName = Organize.mergeDuplicates(this);
+        if (!organize && !mergeSameName) {
+            return all.size();
+        }
+        return buildGroupPlan(organize, mergeSameName).localOrder.size();
+    }
+
+    /** 状态栏数量：本地页显示曲库总数；“我喜欢的”页显示喜欢的显示行数（同名合并后 17 首）。 */
+    private String libraryCountLabel() {
+        return favOnly ? "我喜欢的 " + totalFav + " 首" : "曲库 " + visibleCount() + " 首";
+    }
+
+    private void updateLibraryStatus() {
+        if (statusView == null || scanning) {
+            return;
+        }
+        statusView.setText(libraryCountLabel());
+    }
+
+    /** 同名歌曲体积差小于 0.5MB 视为同一版本（例如 28.1MB 与 27.9MB、两个 7.2MB）。 */
+    private static final long SAME_SIZE_TOLERANCE = 512L * 1024L;
+
+    /** 一次分组计划：local = 本地列表保留的索引；fav = 「我喜欢的」保留的索引。 */
+    private static final class GroupPlan {
+        final java.util.HashSet<Integer> local = new java.util.HashSet<>();
+        /** 本地列表最终顺序：同名（含不同大小版本）保证相邻，组内按体积从大到小。 */
+        final java.util.ArrayList<Integer> localOrder = new java.util.ArrayList<>();
+        final java.util.HashSet<Integer> fav = new java.util.HashSet<>();
+    }
+
+    /** id → 当前显示分组 token；用于“当前歌是否属于同一显示组”、定位隐藏重复版本等。 */
+    private final java.util.HashMap<String, String> groupTokens = new java.util.HashMap<>();
+    private int groupTokensAllSize = -1;
+    private boolean groupTokensOrganize;
+    private boolean groupTokensMerge;
+
+    /** 歌名（不含歌手）作为「同名」判断依据：白小白朱鸽 / 白小白&朱鸽、未知歌手 / 南征北战 视为同名。 */
+    private final java.util.HashMap<String, String> titleKeyMemo = new java.util.HashMap<>();
+
+    private String songTitleKey(Song song) {
+        if (song == null) {
+            return "";
+        }
+        String memoKey = (song.name == null ? "" : song.name) + "\u0001"
+                + (song.artist == null ? "" : song.artist) + "\u0001"
+                + (song.title == null ? "" : song.title);
+        String cached = titleKeyMemo.get(memoKey);
+        if (cached != null) {
+            return cached;
+        }
+        String title = "";
+        String[] pair = SongName.of(song, true);
+        if (pair != null && pair.length > 1) {
+            title = pair[1] == null ? "" : pair[1];
+        }
+        if (title.trim().length() == 0) {
+            title = SongName.base(song.name);
+        }
+        String norm = SongName.norm(SongName.versionBase(title));
+        String key = norm.length() > 0 ? norm : SongName.key(song.name);
+        if (titleKeyMemo.size() < 4000) {
+            titleKeyMemo.put(memoKey, key);
+        }
+        return key;
+    }
+
+    private String tokenKey(Song song, int index) {
+        if (song != null && song.id != null && song.id.length() > 0) {
+            return song.id;
+        }
+        return "idx:" + index;
+    }
+
+    private boolean isFavoriteFast(android.content.SharedPreferences sp, Song song) {
+        if (song == null) {
+            return false;
+        }
+        if (song.id != null && song.id.length() > 0) {
+            // id 权威；旧 n:/c: 键只用于迁移（Favorite.migrateLegacy 在载入曲库后先跑）
+            return sp.getBoolean("i:" + song.id, false);
+        }
+        if (song.name != null && sp.getBoolean("n:" + song.name, false)) {
+            return true;
+        }
+        String clean = cleanName(song.name);
+        return clean.length() > 0 && sp.getBoolean("c:" + clean, false);
+    }
+
+    /**
+     * 生成显示分组与保留项。核心规则：
+     * 1) 自动整理打开、合并同名关闭：同名且体积差 < 0.5MB 归为一组，只留体积最大的；
+     *    体积差 ≥ 0.5MB 的版本各自保留。
+     * 2) 合并同名打开：同名（含 Live/现场版/括号版本说明，忽略歌手写法）全部归为一组，只留体积最大的。
+     * 3) 两者都关：不过滤非音乐、不分组合并，全部保留。
+     * 4) 组内有已收藏版本时，合并后的代表行优先保留收藏版本（多个收藏版本取体积最大的收藏版本）；
+     *    没有收藏版本时才取体积最大的。本地列表和「我喜欢的」都只显示这一行，不再额外拆出两行。
+     *    取消收藏后代表行恢复为体积最大的版本；从曲库删除照常（删除除外）。
+     */
+    private GroupPlan buildGroupPlan(boolean organize, boolean mergeSameName) {
+        GroupPlan plan = new GroupPlan();
+        groupTokens.clear();
+        groupTokensAllSize = all.size();
+        groupTokensOrganize = organize;
+        groupTokensMerge = mergeSameName;
+        int n = all.size();
+        android.content.SharedPreferences favSp = getSharedPreferences("favorite", MODE_PRIVATE);
+        boolean[] fav = new boolean[n];
+        for (int i = 0; i < n; i++) {
+            fav[i] = isFavoriteFast(favSp, all.get(i));
+        }
+        if (!organize && !mergeSameName) {
+            for (int i = 0; i < n; i++) {
+                Song song = all.get(i);
+                String key = tokenKey(song, i);
+                groupTokens.put(key, "I:" + key);
+                plan.local.add(i);
+                if (fav[i]) {
+                    plan.fav.add(i);
+                }
+            }
+            fillLocalOrder(plan);
+            return plan;
+        }
+        java.util.HashMap<String, java.util.ArrayList<Integer>> byTitle = new java.util.HashMap<>();
+        for (int i = 0; i < n; i++) {
+            Song song = all.get(i);
+            if (song == null) {
+                continue;
+            }
+            String key = tokenKey(song, i);
+            boolean eligible = song.name != null && song.name.length() > 0
+                    && (!organize || !nonMusic(song.name));
+            if (!eligible) {
+                if (organize) {
+                    continue;
+                }
+                // 不整理时，坏名字/非音乐也按单首保留，不能被误删
+                groupTokens.put(key, "I:" + key);
+                plan.local.add(i);
+                if (fav[i]) {
+                    plan.fav.add(i);
+                }
+                continue;
+            }
+            String title = songTitleKey(song);
+            if (mergeSameName) {
+                groupTokens.put(key, "T:" + title);
+            } else {
+                java.util.ArrayList<Integer> members = byTitle.get(title);
+                if (members == null) {
+                    members = new java.util.ArrayList<>();
+                    byTitle.put(title, members);
+                }
+                members.add(i);
+            }
+        }
+        if (organize && !mergeSameName) {
+            for (java.util.Map.Entry<String, java.util.ArrayList<Integer>> entry : byTitle.entrySet()) {
+                java.util.ArrayList<Integer> members = entry.getValue();
+                java.util.Collections.sort(members, new java.util.Comparator<Integer>() {
+                    @Override
+                    public int compare(Integer a, Integer b) {
+                        return Long.compare(all.get(b).size, all.get(a).size);
+                    }
+                });
+                long clusterMax = -1L;
+                int clusterNo = -1;
+                for (int index : members) {
+                    long size = all.get(index).size;
+                    // 体积差 < 0.5MB 视为同一版本；与当前组最大体积比较，避免链式误并
+                    if (clusterNo < 0 || clusterMax - size >= SAME_SIZE_TOLERANCE) {
+                        clusterNo++;
+                        clusterMax = size;
+                    }
+                    groupTokens.put(tokenKey(all.get(index), index),
+                            "S:" + entry.getKey() + "#" + clusterNo);
+                }
+            }
+        }
+        // 代表行：组内有收藏版本时优先保留收藏版本（多个收藏取最大的），否则取体积最大的；
+        // 本地列表和「我喜欢的」都只显示这一行。
+        java.util.HashMap<String, Integer> bestLocal = new java.util.HashMap<>();
+        java.util.HashMap<String, Integer> bestFav = new java.util.HashMap<>();
+        for (int i = 0; i < n; i++) {
+            Song song = all.get(i);
+            if (song == null) {
+                continue;
+            }
+            String token = groupTokens.get(tokenKey(song, i));
+            if (token == null) {
+                continue;
+            }
+            Integer currentLocal = bestLocal.get(token);
+            boolean betterLocal;
+            if (currentLocal == null) {
+                betterLocal = true;
+            } else {
+                boolean songFav = fav[i];
+                boolean currentFav = fav[currentLocal];
+                if (songFav != currentFav) {
+                    betterLocal = songFav;
+                } else {
+                    betterLocal = song.size > all.get(currentLocal).size;
+                }
+            }
+            if (betterLocal) {
+                bestLocal.put(token, i);
+            }
+            if (fav[i]) {
+                Integer currentFav = bestFav.get(token);
+                if (currentFav == null || song.size > all.get(currentFav).size) {
+                    bestFav.put(token, i);
+                }
+            }
+        }
+        plan.local.addAll(bestLocal.values());
+        plan.fav.addAll(bestFav.values());
+        fillLocalOrder(plan);
+        return plan;
+    }
+
+    /**
+     * 本地列表排序：同名歌曲（即使大小不同、没有被合并）必须挨在一起；
+     * 组与组之间保持曲库原始顺序，组内体积大的在前。
+     */
+    private void fillLocalOrder(GroupPlan plan) {
+        plan.localOrder.clear();
+        java.util.LinkedHashMap<String, java.util.ArrayList<Integer>> groups =
+                new java.util.LinkedHashMap<>();
+        for (int i = 0; i < all.size(); i++) {
+            if (!plan.local.contains(i)) {
+                continue;
+            }
+            Song song = all.get(i);
+            String title = song == null ? "" : songTitleKey(song);
+            String key = title.length() > 0 ? title : "I:" + (song == null ? "" : song.id);
+            java.util.ArrayList<Integer> members = groups.get(key);
+            if (members == null) {
+                members = new java.util.ArrayList<>();
+                groups.put(key, members);
+            }
+            members.add(i);
+        }
+        for (java.util.ArrayList<Integer> members : groups.values()) {
+            java.util.Collections.sort(members, new java.util.Comparator<Integer>() {
+                @Override
+                public int compare(Integer a, Integer b) {
+                    int bySize = Long.compare(all.get(b).size, all.get(a).size);
+                    return bySize != 0 ? bySize : Integer.compare(a, b);
+                }
+            });
+            plan.localOrder.addAll(members);
+        }
+    }
+
+    /** 保证 groupTokens 与当前曲库/开关一致（延迟重建）。 */
+    private void invalidateGroupTokens() {
+        groupTokens.clear();
+        groupTokensAllSize = -1;
+    }
+
+    private void ensureGroupTokens() {
+        boolean organize = Organize.enabled(this);
+        boolean mergeSameName = Organize.mergeDuplicates(this);
+        boolean stale = groupTokensAllSize != all.size() || groupTokensOrganize != organize
+                || groupTokensMerge != mergeSameName
+                || (all.size() > 0 && groupTokens.isEmpty());
+        if (stale) {
+            buildGroupPlan(organize, mergeSameName);
+        }
+    }
+
+    private String groupTokenFor(Song song) {
+        ensureGroupTokens();
+        if (song == null) {
+            return null;
+        }
+        String key = song.id != null && song.id.length() > 0 ? song.id : "";
+        String token = groupTokens.get(key);
+        return token != null ? token : "I:" + key;
+    }
+
+    /** 两首歌是否属于当前列表里的同一个显示项（id 相同，或属于同一合并组）。 */
+    private boolean sameVisibleGroup(Song a, Song b) {
+        if (a == null || b == null) {
+            return false;
+        }
+        if (a.id != null && a.id.equals(b.id)) {
+            return true;
+        }
+        ensureGroupTokens();
+        String ta = groupTokenFor(a);
+        String tb = groupTokenFor(b);
+        return ta != null && ta.equals(tb);
+    }
+
+    /** 收藏变化会改变同名合并分组（收藏版本不参与合并），本地列表和“我喜欢的”都要重算。 */
+    private void onFavQuick() {
+        syncPageRefs();
+        applyFilter();
+    }
+
+    /** 下面两个都是纯函数（同输入同输出）但内部是正则，959 首 × 两遍 × 每秒都在跑，必须缓存 */
+    private final java.util.HashMap<String, String> cleanMemo = new java.util.HashMap<>();
+    private final java.util.HashMap<String, Boolean> nonMusicMemo = new java.util.HashMap<>();
+
+    private String cleanName(String name) {
+        if (name == null) {
+            return "";
+        }
+        String cached = cleanMemo.get(name);
+        if (cached != null) {
+            return cached;
+        }
+        String value = SongName.clean(name);
+        if (cleanMemo.size() < 4000) {
+            cleanMemo.put(name, value);
+        }
+        return value;
+    }
+
+    private boolean nonMusic(String name) {
+        if (name == null) {
+            return false;
+        }
+        Boolean cached = nonMusicMemo.get(name);
+        if (cached != null) {
+            return cached;
+        }
+        boolean value = NonMusic.isNonMusic(name);
+        if (nonMusicMemo.size() < 4000) {
+            nonMusicMemo.put(name, value);
+        }
+        return value;
+    }
+
+    private String currentQuery() {
+        return searchBox == null || searchBox.getText() == null
+                ? "" : searchBox.getText().toString().trim().toLowerCase(java.util.Locale.US);
+    }
+
+    /** 回车后保住搜索框焦点/光标和键盘；键盘若被系统隐藏，稍后再拉起来。 */
+    private void keepSearchFocus() {
+        if (searchBox == null) {
+            return;
+        }
+        searchBox.requestFocus();
+        Editable text = searchBox.getText();
+        if (text != null) {
+            searchBox.setSelection(text.length());
+        }
+        final android.view.inputmethod.InputMethodManager imm =
+                (android.view.inputmethod.InputMethodManager) getSystemService(INPUT_METHOD_SERVICE);
+        if (imm != null) {
+            searchBox.postDelayed(new Runnable() {
+                @Override
+                public void run() {
+                    if (searchBox != null && searchBox.hasFocus() && !isFinishing()) {
+                        imm.showSoftInput(searchBox,
+                                android.view.inputmethod.InputMethodManager.SHOW_IMPLICIT);
+                    }
+                }
+            }, 80L);
+        }
+    }
+
+    /** 搜索筛选：输入时只显示匹配歌曲；查询变化时结果列表回到顶部，点击结果后再回完整列表定位。 */
+    private void applyFilter() {
+        // 扫描时主页很可能被播放页盖住：列表看不见还刷它，等于每 900ms 抢走主线程 70ms，
+        // 播放页的碟片旋转就会一顿一顿。不可见就先记一笔，回到前台再补。
+        if (scanning && !resumed) {
+            filterPending = true;
+            return;
+        }
+        // 页面可能被 ViewPager2 重绑；先把 list/empty 字段校正到当前真正挂载的页面
+        syncPageRefs();
+        long filterStart = android.os.SystemClock.uptimeMillis();
+        boolean organize = Organize.enabled(this);
+        boolean mergeSameName = Organize.mergeDuplicates(this);
+        organizeSnapshot = organize;
+        mergeSnapshot = mergeSameName;
+        favoriteRevision = Favorite.revision();
+        GroupPlan plan = buildGroupPlan(organize, mergeSameName);
+        String query = currentQuery();
+        boolean searching = query.length() > 0;
+        boolean queryChanged = !query.equals(lastFilterQuery);
+        if (queryChanged) {
+            lastFilterQuery = query;
+            // 查询一变，旧的定位重试立刻失效，避免清空搜索后又被旧目标滚走
+            locateSeq++;
+        }
+        // 搜索时列表只显示匹配歌曲（单独列出结果）；点结果播放时再清空搜索、回完整列表定位。
+        // 输入过程中不切换标签、不滚列表、不抢焦点，避免输入法光标丢失。
+        boolean keepFocus = searchBox != null && searchBox.hasFocus();
+        totalLocal = fillPage(shownLocal, false, query, plan);
+        totalFav = fillPage(shownFav, true, query, plan);
+        updateLibraryStatus();
+        TextView currentEmptyLocal = pageEmptyForTab(false);
+        if (currentEmptyLocal != null) {
+            currentEmptyLocal.setText(searching
+                    ? "没有找到匹配的歌曲。可输入汉字、拼音全拼、首字母或拼音+汉字混合（如 tianhou / th / tian后）。"
+                    : "曲库为空。登录后点「扫描」。");
+        }
+        TextView currentEmptyFav = pageEmptyForTab(true);
+        if (currentEmptyFav != null) {
+            currentEmptyFav.setText(searching
+                    ? "没有找到匹配的歌曲。可输入汉字、拼音全拼、首字母或拼音+汉字混合（如 tianhou / th / tian后）。"
+                    : "还没有收藏。点歌曲行里右侧的红心，收藏后出现在这里。");
+        }
+        String stampLocal = stampOf(shownLocal);
+        String stampFav = stampOf(shownFav);
+        // 内容没变就不要 notify：否则每轮刷新都把可见行全部重绑，滑动自然就卡
+        boolean notified = false;
+        if (adapterLocal != null && !stampLocal.equals(lastStampLocal)) {
+            lastStampLocal = stampLocal;
+            adapterLocal.notifyDataSetChanged();
+            notified = true;
+        }
+        if (adapterFav != null && !stampFav.equals(lastStampFav)) {
+            lastStampFav = stampFav;
+            adapterFav.notifyDataSetChanged();
+            notified = true;
+        }
+        boolean hadPendingLocate = pendingLocateId != null;
+        if (searching) {
+            clearSearchHighlight();
+        } else if (pendingLocateId != null) {
+            String target = pendingLocateId;
+            pendingLocateId = null;
+            applySearchHighlight(target);
+        } else {
+            clearSearchHighlight();
+        }
+        if (queryChanged) {
+            // 搜索结果换了一批：把列表滚回顶部，让第一首匹配歌曲真的出现在第一行。
+            // 之前这里保留旧的滚动像素位置，用户会看到结果从第 4 行开始、前几首藏在上面。
+            scrollLocal = 0;
+            scrollFav = 0;
+            final ListView ll = pageListForTab(false);
+            final ListView lf = pageListForTab(true);
+            if (ll != null) {
+                ll.setSelection(0);
+                ll.post(new Runnable() {
+                    @Override
+                    public void run() {
+                        ll.setSelection(0);
+                    }
+                });
+            }
+            if (lf != null) {
+                lf.setSelection(0);
+                lf.post(new Runnable() {
+                    @Override
+                    public void run() {
+                        lf.setSelection(0);
+                    }
+                });
+            }
+            Diag.log(this, "searchFilter changed qlen=" + query.length()
+                    + " local=" + shownLocal.size() + " fav=" + shownFav.size()
+                    + " pending=" + hadPendingLocate + " focus=" + keepFocus);
+        }
+        if (keepFocus && searchBox != null && !searchBox.hasFocus() && !isFinishing()) {
+            // 画面刷新/列表重绑如果碰掉了搜索框焦点，立刻还回去，保证输入法光标不丢
+            searchBox.requestFocus();
+            Editable text = searchBox.getText();
+            if (text != null) {
+                searchBox.setSelection(text.length());
+            }
+        }
+        long cost = android.os.SystemClock.uptimeMillis() - filterStart;
+        // 超过 25ms 就要点名：这已经是掉一到两帧的量级，扫描时滑动卡通常就是它
+        if (Diag.verbose(this) || cost >= 25) {
+            Diag.log(this, "applyFilter " + (cost >= 25 ? "SLOW " : "") + cost + "ms"
+                    + " all=" + all.size() + " local=" + shownLocal.size()
+                    + " fav=" + shownFav.size() + " notified=" + notified
+                    + " search=" + searching + " scan=" + scanning);
+        }
+    }
+
+    private void applySearchHighlight(String id) {
+        if (id == null ? searchHighlightId == null : id.equals(searchHighlightId)) {
+            return;
+        }
+        searchHighlightId = id;
+        if (adapterLocal != null) {
+            adapterLocal.setHighlight(id);
+        }
+        if (adapterFav != null) {
+            adapterFav.setHighlight(id);
+        }
+    }
+
+    private void clearSearchHighlight() {
+        if (searchHighlightId == null) {
+            return;
+        }
+        searchHighlightId = null;
+        if (adapterLocal != null) {
+            adapterLocal.setHighlight(null);
+        }
+        if (adapterFav != null) {
+            adapterFav.setHighlight(null);
+        }
+    }
+
+    /** 填一页的数据：搜索词 + 是否只看收藏 + 分页上限。返回总命中数。 */
+    private int fillPage(List<Song> out, boolean favoritesOnly, String query, GroupPlan plan) {
+        out.clear();
+        boolean organize = Organize.enabled(this);
+        // 分组/保留规则统一由 buildGroupPlan 计算，避免状态栏、搜索、收藏列表各用一套规则。
+        // 本地列表按 localOrder（同名相邻、组内大体积在前）；我喜欢的仍按收藏时间倒序。
+        java.util.ArrayList<Integer> order = favoritesOnly
+                ? new java.util.ArrayList<>(plan.fav) : plan.localOrder;
+        java.util.ArrayList<FavHit> favHits = favoritesOnly ? new java.util.ArrayList<FavHit>() : null;
+        int count = 0;
+        for (int oi = 0; oi < order.size(); oi++) {
+            int i = order.get(oi);
+            Song song = all.get(i);
+            if (song == null) {
+                continue;
+            }
+            String haystack = organize ? cleanName(song.name)
+                    : (song.name == null ? "" : song.name);
+            // 支持中文、拼音全拼和首字母（如 tianhou / th / tian hou）直接定位歌曲
+            if (query.length() > 0 && !PinyinSearch.matches(haystack, query)) {
+                continue;
+            }
+            if (favoritesOnly) {
+                // 「我喜欢的」按收藏时间倒序，先全收下来最后再排（分页只截前 shownLimit 首）
+                favHits.add(new FavHit(song, Favorite.timeOf(this, song), i));
+                count++;
+                continue;
+            }
+            if (count < shownLimit) {
+                out.add(song);
+            }
+            count++;
+        }
+        if (favoritesOnly) {
+            java.util.Collections.sort(favHits, FAV_ORDER);
+            for (int i = 0; i < favHits.size() && i < shownLimit; i++) {
+                out.add(favHits.get(i).song);
+            }
+        }
+        return count;
+    }
+
+    /** 收藏排序：有时间戳的按时间新→旧；老数据（时间戳 0）按曲库顺序倒序垫在后面。 */
+    private static final class FavHit {
+        final Song song;
+        final long time;
+        final int index;
+
+        FavHit(Song song, long time, int index) {
+            this.song = song;
+            this.time = time;
+            this.index = index;
+        }
+    }
+
+    private static final java.util.Comparator<FavHit> FAV_ORDER = new java.util.Comparator<FavHit>() {
+        @Override
+        public int compare(FavHit a, FavHit b) {
+            boolean aHas = a.time > 0L;
+            boolean bHas = b.time > 0L;
+            if (aHas != bHas) {
+                return aHas ? -1 : 1;
+            }
+            if (aHas && a.time != b.time) {
+                return a.time > b.time ? -1 : 1;
+            }
+            // 都没有时间戳：曲库顺序倒过来，看起来就是「倒序」
+            if (a.index == b.index) {
+                return 0;
+            }
+            return a.index > b.index ? -1 : 1;
+        }
+    };
+
+    private File libraryFile() {
+        return new File(getFilesDir(), "library.json");
+    }
+
+    private void loadLibrary() {
+        File file = libraryFile();
+        if (!file.exists() || file.length() <= 0) {
+            return;
+        }
+        FileInputStream in = null;
+        try {
+            in = new FileInputStream(file);
+            byte[] buf = new byte[(int) file.length()];
+            int offset = 0;
+            int read;
+            while (offset < buf.length && (read = in.read(buf, offset, buf.length - offset)) > 0) {
+                offset += read;
+            }
+            String text = new String(buf, 0, offset, "UTF-8");
+            JSONArray array = new JSONArray(text);
+            int raw = array.length();
+            all.clear();
+            for (int i = 0; i < array.length(); i++) {
+                JSONObject item = array.optJSONObject(i);
+                if (item == null) {
+                    continue;
+                }
+                String id = item.optString("id", "");
+                String name = item.optString("name", "");
+                if (id.length() == 0 || name.length() == 0) {
+                    continue;
+                }
+                long loadedSize = item.optLong("size", 0L);
+                if (loadedSize < MIN_SONG || loadedSize > MAX_SONG || Deleted.contains(id, name, loadedSize)) {
+                    continue;
+                }
+                Song loaded = new Song(id, name, loadedSize);
+                NameFix.apply(loaded);
+                all.add(loaded);
+            }
+            rememberScanOrder();
+            java.util.Comparator<Song> sortCmp = sortComparator();
+            if (sortCmp != null) {
+                java.util.Collections.sort(all, sortCmp);
+            }
+            Favorite.migrateLegacy(this, all);
+            invalidateGroupTokens();
+            if (all.size() != raw) {
+                saveLibrary();
+            }
+            updateLibraryStatus();
+        } catch (Exception ignored) {
+            statusView.setText("本地曲库读取失败，可重新扫描");
+        } finally {
+            if (in != null) {
+                try {
+                    in.close();
+                } catch (Exception ignored) {
+                }
+            }
+        }
+    }
+
+    private void saveLibrary() {
+        Diag.log(this, "saveLibrary songs=" + all.size());
+        JSONArray array = new JSONArray();
+        try {
+            for (int i = 0; i < all.size(); i++) {
+                Song song = all.get(i);
+                JSONObject item = new JSONObject();
+                item.put("id", song.id);
+                item.put("name", song.name);
+                item.put("size", song.size);
+                array.put(item);
+            }
+            // 同步线程（DeletedSync）和主页都会读写 library.json：统一用 Favorite.STATE_LOCK，
+            // 并写临时文件 + fsync + rename，避免截断写/旧快照覆盖新恢复。
+            synchronized (Favorite.STATE_LOCK) {
+                File tmp = new File(getFilesDir(), "library.json.save.tmp");
+                try (FileOutputStream out = new FileOutputStream(tmp)) {
+                    out.write(array.toString().getBytes("UTF-8"));
+                    out.getFD().sync();
+                }
+                if (!tmp.renameTo(libraryFile())) {
+                    tmp.delete();
+                    throw new java.io.IOException("library rename failed");
+                }
+            }
+        } catch (Exception e) {
+            Diag.log(this, "saveLibrary failed " + e.getClass().getSimpleName());
+            statusView.setText("保存曲库失败");
+        }
+    }
+
+    private void handleResult(String id, String body) {
+        if (id == null) {
+            return;
+        }
+        if (id.startsWith("L:")) {
+            String rest = id.substring(2);
+            int colon = rest.lastIndexOf(':');
+            if (colon <= 0) {
+                inFlight = Math.max(0, inFlight - 1);
+                pumpSoon();
+                return;
+            }
+            String folderId = rest.substring(0, colon);
+            int page = 1;
+            try {
+                page = Integer.parseInt(rest.substring(colon + 1));
+            } catch (Exception ignored) {
+            }
+            onListPage(folderId, page, body);
+        } else if (id.startsWith("I:")) {
+            onInfo(id.substring(2), body);
+        } else if (id.startsWith("Q:")) {
+            Diag.log(this, "handleResult Q id=" + id);
+            onPrefetchQueued(id.substring(2), body);
+        }
+    }
+
+    private void handleError(String id, String message) {
+        Diag.log(this, "cloud error id=" + id + " msg=" + message);
+        if (id != null && id.startsWith("L:")) {
+            onListError(id, message);
+        } else {
+            statusView.setText("请求失败：" + message);
+        }
+    }
+
+    private class CloudBridge {
+        @JavascriptInterface
+        public void onResult(final String id, final String body) {
+            main.post(new Runnable() {
+                @Override
+                public void run() {
+                    handleResult(id, body);
+                }
+            });
+        }
+
+        @JavascriptInterface
+        public void onError(final String id, final String message) {
+            main.post(new Runnable() {
+                @Override
+                public void run() {
+                    handleError(id, message);
+                }
+            });
+        }
+    }
+
+    @Override
+    protected void onDestroy() {
+        main.removeCallbacks(keepAlive);
+        main.removeCallbacks(downloadBadgeRefresh);
+        // 失效所有在途异步回调（取链/预取/2.5s 兜底/重试/延时封面/改名）：
+        // 否则 Activity 已销毁仍可能调用已置空的 WebView 或后台起播。
+        playToken++;
+        locateSeq++;
+        main.removeCallbacksAndMessages(null);
+        apiReady = false;
+        stopLocalFileObservers();
+        if (scanning) {
+            scanning = false;
+            scanHadError = true;
+            Diag.log(this, "scan interrupted by onDestroy, found=" + found.size()
+                    + " keep old library=" + all.size());
+            // 扫描被取消（返回键/销毁）绝不把部分 found 写回曲库
+            try {
+                ScanService.stop(this);
+            } catch (Throwable ignored) {
+            }
+        }
+        if (current == this) {
+            Diag.log(this, "MainActivity onDestroy");
+            current = null;
+        }
+        if (apiWeb != null) {
+            apiWeb.removeJavascriptInterface("CloudBridge");
+            apiWeb.destroy();
+            apiWeb = null;
+        }
+        if (dlWeb != null) {
+            dlWeb.destroy();
+            dlWeb = null;
+        }
+        super.onDestroy();
+    }
+
+    private String[] splitName(String name) {
+        return SongName.split(name);
+    }
+
+    public Song currentSongPublic() {
+        return pendingSong;
+    }
+
+    public void playPrevPublic() {
+        if (shown.isEmpty()) {
+            return;
+        }
+        if (playMode() == 1) {
+            Song prev = shufflePrevSong(pendingSong);
+            if (prev != null) {
+                playSong(prev, false);
+                return;
+            }
+        }
+        int currentIndex = pendingSong == null ? -1 : indexOfVisible(shown, pendingSong.id);
+        int index = currentIndex >= 0 ? (currentIndex - 1 + shown.size()) % shown.size()
+                : shown.size() - 1;
+        playSong(shown.get(index), false);
+    }
+
+    public void playNextPublic() {
+        playNext();
+    }
+
+    /**
+     * 播放按钮的统一入口：主页播放条、播放页封面、播放页歌词页都走这里。
+     *
+     * <p>进程重启后服务里还没有 prepared 的播放器，这时候发 ACTION_PAUSE 只会被忽略
+     * （以前在封面页/歌词页按播放没反应就是这个原因），所以先用当前歌曲重新起播；
+     * 已经有播放器的才交给服务去 toggle 暂停/继续。
+     */
+    public void playCurrentPublic() {
+        if (!PlayerService.hasPrepared()) {
+            if (PlayerService.isPreparing()) {
+                // 缓冲/准备中按播放键 = 切换暂停意图，不能重新 playSong 取链（会永远起不来）
+                Diag.log(this, "play button -> toggle while preparing (pause intent)");
+                Intent preparingIntent = new Intent(this, PlayerService.class);
+                preparingIntent.setAction(PlayerService.ACTION_PAUSE);
+                startService(preparingIntent);
+                applyPlaying(PlayerService.playing());
+                return;
+            }
+            if (pendingSong == null) {
+                statusView.setText("没有正在播放的歌曲");
+                return;
+            }
+            Diag.log(this, "play button -> start streaming (no prepared player)");
+            playSong(pendingSong);
+            applyPlaying(PlayerService.playing());
+            return;
+        }
+        Diag.log(this, "play button -> toggle prepared playing=" + PlayerService.playing());
+        Intent intent = new Intent(this, PlayerService.class);
+        intent.setAction(PlayerService.ACTION_PAUSE);
+        startService(intent);
+        applyPlaying(PlayerService.playing());
+    }
+
+    private final BroadcastReceiver playReceiver = new BroadcastReceiver() {
+        @Override
+        public void onReceive(Context context, Intent intent) {
+            if (intent != null && PlayerService.ACTION_TRACK_ENDED.equals(intent.getAction())) {
+                // 下一首由 PlayerService 通过 playNextFromService() 触发，这里只记日志，避免重复跳歌
+                android.util.Log.i("CloudMusic", "receiver got TRACK_ENDED");
+                return;
+            }
+            if (intent != null && Favorite.ACTION_FAVORITE_CHANGED.equals(intent.getAction())) {
+                onFavQuick();
+                refreshDownloadStates();
+                return;
+            }
+            if (intent != null && DeletedSync.ACTION_DELETED_CHANGED.equals(intent.getAction())) {
+                // 云同步把远端的删除/恢复写回了 library.json：重读曲库并刷新列表
+                if (!scanning) {
+                    libraryNeedsReload = false;
+                    loadLibrary();
+                    applyFilter();
+                    refreshDownloadStates();
+                }
+                return;
+            }
+            applyPlaying(intent != null && intent.getBooleanExtra(PlayerService.EXTRA_PLAYING, false));
+        }
+    };
+
+    private final Runnable barTick = new Runnable() {
+        @Override
+        public void run() {
+            refreshBarLyric();
+            if (barCover != null) {
+                int duration = PlayerService.duration();
+                int position = PlayerService.position();
+                barCover.setProgress(duration > 0 ? position / (float) duration : 0f);
+                barCover.setRingColor(LyricColor.get(MainActivity.this));
+                barCover.setSpinning(PlayerService.playing());
+            }
+            main.postDelayed(this, 150);
+        }
+    };
+
+    private void applyPlaying(boolean playing) {
+        if (playButton != null) {
+            playButton.setImageResource(playing ? R.drawable.ic_pause : R.drawable.ic_play);
+        }
+    }
+
+    private void refreshBarLyric() {
+        // 修复：以前 LyricLive 只有 PlayerActivity 加载歌词后才有内容，回主页才有底栏歌词。
+        // 现在 MainActivity 自己读本地缓存，切歌后底栏立刻能显示当前歌词行。
+        LyricLive.ensureFromCache(this, pendingSong);
+        LyricLive.refresh(PlayerService.position());
+        if (barSub == null) {
+            return;
+        }
+        String lyric = LyricLive.text;
+        if (lyric != null && lyric.length() > 0 && barKaraoke != null) {
+            barSub.setVisibility(android.view.View.GONE);
+            barKaraoke.setVisibility(android.view.View.VISIBLE);
+            barKaraoke.setState(lyric, LyricLive.progress);
+            return;
+        }
+        if (barKaraoke != null) {
+            barKaraoke.setVisibility(android.view.View.GONE);
+        }
+        barSub.setVisibility(android.view.View.VISIBLE);
+        barSub.setEllipsize(TextUtils.TruncateAt.END);
+        if (pendingSong != null) {
+            String[] pair = SongName.of(pendingSong, Organize.enabled(this));
+            String artist = pair[0].length() == 0 ? "未知歌手" : pair[0];
+            barSub.setText(artist + " · " + SongAdapter.formatSize(pendingSong.size));
+        }
+    }
+
+
+    private void openPlayer() {
+        Intent intent = new Intent(this, PlayerActivity.class);
+        startActivity(intent);
+        overridePendingTransition(R.anim.slide_up_in, R.anim.hold);
+    }
+
+    @Override
+    protected void onPause() {
+        resumed = false;
+        Downloads.removeListener(downloadsListener);
+        if (playRx) {
+            unregisterReceiver(playReceiver);
+            playRx = false;
+        }
+        main.removeCallbacks(barTick);
+        super.onPause();
+        if (scanning) {
+            if (apiWeb != null) { apiWeb.resumeTimers(); }
+            if (apiWeb != null) {
+                apiWeb.onResume();
+            }
+        }
+    }
+
+    @Override
+    protected void onStop() {
+        super.onStop();
+        if (scanning) {
+            if (apiWeb != null) { apiWeb.resumeTimers(); }
+            if (apiWeb != null) {
+                apiWeb.onResume();
+            }
+        }
+    }
+
+    private boolean needLogin() {
+        String cookie = CookieManager.getInstance().getCookie("https://cloud.189.cn");
+        return cookie == null || cookie.length() == 0;
+    }
+
+    /**
+     * 防误切页：歌曲列表竖向滚动，但 ViewPager2 内置 RecyclerView 的横向拦截阈值很小
+     * （横向位移一超过 touchSlop 就抢事件）。上滑时手指稍斜就会被它当成横滑切页。
+     *
+     * <p>改成“默认先锁竖向”：一次手势里位移超过 touchSlop 时先禁止 ViewPager2 拦截，
+     * 交给列表滚动；只有后续变成非常明确的横向（|dx| > 2.2×|dy| 且 > 2.5×touchSlop）
+     * 才 requestDisallowInterceptTouchEvent(false) 放行给 ViewPager2，保证横滑切页仍可用。
+     *
+     * <p>注意：ViewPager2 没有重写 requestDisallowInterceptTouchEvent，直接调在 pager 上
+     * 只会拦它自己/父级，拦不住真正负责横滑的**内部 RecyclerView**；所以必须对这个子 View 调。
+     */
+    private android.view.ViewGroup pagerTouchTarget() {
+        if (pager == null) {
+            return null;
+        }
+        for (int i = 0; i < pager.getChildCount(); i++) {
+            android.view.View child = pager.getChildAt(i);
+            if (child instanceof RecyclerView) {
+                return (RecyclerView) child;
+            }
+        }
+        if (pager.getChildCount() > 0 && pager.getChildAt(0) instanceof android.view.ViewGroup) {
+            return (android.view.ViewGroup) pager.getChildAt(0);
+        }
+        return pager;
+    }
+
+    @Override
+    public boolean dispatchTouchEvent(MotionEvent ev) {
+        if (pager != null && ev != null) {
+            int action = ev.getActionMasked();
+            if (action == MotionEvent.ACTION_DOWN) {
+                pagerGuardX = ev.getX();
+                pagerGuardY = ev.getY();
+                pagerGuardState = 0;
+            } else if (action == MotionEvent.ACTION_MOVE) {
+                float dx = Math.abs(ev.getX() - pagerGuardX);
+                float dy = Math.abs(ev.getY() - pagerGuardY);
+                float slop = android.view.ViewConfiguration.get(this).getScaledTouchSlop();
+                if (pagerGuardState == 0) {
+                    if (Math.max(dx, dy) > slop) {
+                        // 一律先锁：竖向、斜向、1:1 抖动乃至起步横向，都先留给列表滚动
+                        pagerGuardState = 1;
+                        android.view.ViewGroup target = pagerTouchTarget();
+                        if (target != null) {
+                            target.requestDisallowInterceptTouchEvent(true);
+                        }
+                        Diag.log(this, "pager swipe lock vertical dx=" + (int) dx + " dy=" + (int) dy
+                                + " slop=" + (int) slop);
+                    }
+                } else if (pagerGuardState == 1) {
+                    // 一开始按竖向锁了，但后续变成非常明确的横向：放行（横滑切页仍可用）
+                    if (dx > dy * 2.2f && dx > slop * 2.5f) {
+                        pagerGuardState = 2;
+                        android.view.ViewGroup target = pagerTouchTarget();
+                        if (target != null) {
+                            target.requestDisallowInterceptTouchEvent(false);
+                        }
+                        Diag.log(this, "pager swipe unlock horizontal dx=" + (int) dx + " dy=" + (int) dy);
+                    }
+                }
+            } else if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
+                pagerGuardState = 0;
+            }
+        }
+        return super.dispatchTouchEvent(ev);
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        resumed = true;
+        // 从播放页/设置页返回时页面可能被重绑，先校正当前 ListView 引用
+        syncPageRefs();
+        Downloads.addListener(downloadsListener);
+        if (filterPending) {
+            filterPending = false;
+            applyFilter();
+        }
+        applyPlaying(PlayerService.playing());
+        if (!playRx) {
+            IntentFilter filter = new IntentFilter(PlayerService.ACTION_STATE_CHANGED);
+            filter.addAction(PlayerService.ACTION_TRACK_ENDED);
+            filter.addAction(PlayerService.ACTION_TRACK_FAILED);
+            filter.addAction(Favorite.ACTION_FAVORITE_CHANGED);
+            filter.addAction(DeletedSync.ACTION_DELETED_CHANGED);
+            if (Build.VERSION.SDK_INT >= 33) {
+                registerReceiver(playReceiver, filter, RECEIVER_NOT_EXPORTED);
+            } else {
+                registerReceiver(playReceiver, filter);
+            }
+            playRx = true;
+        }
+        main.removeCallbacks(barTick);
+        main.post(barTick);
+        if (apiLoadFailed && !apiReady) {
+            // 回到前台时如果 apiWeb 还停在错误页，重新来一轮重载
+            apiReloadAttempts = 0;
+            scheduleApiReload();
+        }
+        if (pendingSong != null && !PlayerService.hasPrepared()
+                && System.currentTimeMillis() - playRequestAt > 5000 && playRequestAt > 0) {
+            Diag.log(this, "resume: retry pending play " + pendingSong.name);
+            playRequestAt = System.currentTimeMillis();
+            evalFetch("I:" + pendingSong.id, INFO_URL + pendingSong.id);
+        }
+        if (scanning) {
+            if (apiWeb != null) { apiWeb.resumeTimers(); }
+            statusView.setText("扫描中：已找到 " + found.size() + " 首");
+            return;
+        }
+        // 从播放页/设置页返回时不重读曲库、不重排列表：只有曲库为空、自动整理或合并同名开关变了、
+        // 或设置里刚恢复过已删除歌曲才刷新，
+        // 否则 733 首的 JSON 解析 + 排序 + 150 行重绑全在主线程，返回必然卡。
+        if (libraryNeedsReload || all.isEmpty() || organizeSnapshot != Organize.enabled(this)
+                || mergeSnapshot != Organize.mergeDuplicates(this)
+                || favoriteRevision != Favorite.revision()) {
+            libraryNeedsReload = false;
+            loadLibrary();
+            applyFilter();
+        }
+        // 从播放页回来时，缓存/下载状态可能变了（下载完成、刚缓存完），行左侧对号要跟着刷新
+        refreshDownloadStates();
+        updateLibraryStatus();
+        consumeReturnLocate();
+        if (getSharedPreferences("favorites_sync", MODE_PRIVATE).getBoolean("dirty", false)) {
+            FavoritesSync.scheduleSync(this);
+        }
+    }
+
+    /**
+     * 消费“从播放页/搜索返回要定位”的标记。onResume 里正常调用；扫描中 onResume 会提前 return，
+     * 所以 finishScan 末尾也补调一次，避免扫描一结束就丢了返回定位（REVIEW D.2）。
+     */
+    private void consumeReturnLocate() {
+        if (homeLocateId != null) {
+            // 从播放页返回：再定位一次搜索点歌时的那一行（打开播放页期间列表可能还没完成布局）
+            final String targetId = homeLocateId;
+            homeLocateId = null;
+            if (currentQuery().length() == 0) {
+                Diag.log(this, "searchLocate resume id=" + targetId);
+                locateHomeSong(targetId);
+            }
+        }
+        if (locateCurrentOnReturn) {
+            locateCurrentOnReturn = false;
+            if (currentQuery().length() == 0) {
+                locateCurrentAfterBar();
+            }
+        }
+    }
+
+        /** 启动时把底部播放条恢复到上次的歌（只显示，不自动播放）。 */
+    private void restoreLastSong() {
+        if (pendingSong != null) {
+            return;
+        }
+        android.content.SharedPreferences ui = getSharedPreferences("ui", MODE_PRIVATE);
+        String lastName = ui.getString("lastSongName", null);
+        if (lastName == null || lastName.length() == 0) {
+            return;
+        }
+        for (int i = 0; i < all.size(); i++) {
+            Song candidate = all.get(i);
+            if (lastName.equals(candidate.name)) {
+                pendingSong = candidate;
+                bindBar(candidate);
+                return;
+            }
+        }
+    }
+
+private void resumeFromPrefs() {
+        // PlayService alive check：正在播放就不续播，避免突然插播旧记录
+        if (PlayerService.alive()) {
+            return;
+        }
+        android.util.Log.i("CloudMusic", "resumeLog check");
+        try {
+            android.content.SharedPreferences sp = getSharedPreferences("playback", MODE_PRIVATE);
+            String title = sp.getString("title", "");
+            int pos = sp.getInt("pos", 0);
+            long ts = sp.getLong("ts", 0L);
+            if (ts <= 0 || System.currentTimeMillis() - ts > 6L * 3600 * 1000) {
+                return;
+            }
+            if (title == null || title.length() == 0 || pos < 3000) {
+                return;
+            }
+            for (int i = 0; i < all.size(); i++) {
+                Song song = all.get(i);
+                if (song.name != null && song.name.equals(title)) {
+                    PlayerService.resumeSeekMs = pos;
+                    PlayerService.resumeTitle = title;
+                    pendingSong = song;
+                    bindBar(song);
+                    scrollToCurrentSong();
+                    statusView.setText("上次听到：" + splitName(title)[1] + "  " + (pos / 1000) + "s");
+                    return;
+                }
+            }
+        } catch (Exception ignored) {
+        }
+    }
+
+    private void showSortDialog() {
+        String[] items = new String[]{"默认（扫描顺序）", "按歌名（拼音）", "按歌手", "按文件大小"};
+        new android.app.AlertDialog.Builder(this)
+                .setTitle("排序方式")
+                .setSingleChoiceItems(items, sortMode, (dialog, which) -> {
+                    sortMode = which;
+                    getSharedPreferences("ui", MODE_PRIVATE).edit()
+                            .putInt("sortMode", sortMode).apply();
+                    applySort();
+                    dialog.dismiss();
+                })
+                .show();
+    }
+
+    private void applySort() {
+        java.util.Comparator<Song> cmp = sortComparator();
+        if (cmp != null) {
+            java.util.Collections.sort(all, cmp);
+        }
+        applyFilter();
+        updateLibraryStatus();
+    }
+
+    private java.util.Comparator<Song> sortComparator() {
+        if (sortMode == 0) {
+            return (a, b) -> Integer.compare(
+                    scanOrder.containsKey(a.id) ? scanOrder.get(a.id) : Integer.MAX_VALUE,
+                    scanOrder.containsKey(b.id) ? scanOrder.get(b.id) : Integer.MAX_VALUE);
+        }
+        if (sortMode == 1) {
+            return (a, b) -> displayName(a).compareToIgnoreCase(displayName(b));
+        }
+        if (sortMode == 2) {
+            return (a, b) -> artistOf(a).compareToIgnoreCase(artistOf(b));
+        }
+        if (sortMode == 3) {
+            return (a, b) -> Long.compare(a.size, b.size);
+        }
+        return null;
+    }
+
+    private void rememberScanOrder() {
+        scanOrder.clear();
+        for (int i = 0; i < all.size(); i++) {
+            Song s = all.get(i);
+            if (s != null && s.id != null) {
+                scanOrder.put(s.id, i);
+            }
+        }
+    }
+
+    private String displayName(Song song) {
+        String[] pair = SongName.of(song, Organize.enabled(this));
+        return pair[1].length() == 0 ? (song.name == null ? "" : song.name) : pair[1];
+    }
+
+    private String artistOf(Song song) {
+        String[] pair = SongName.of(song, Organize.enabled(this));
+        return pair[0].length() == 0 ? "未知歌手" : pair[0];
+    }
+
+    @Override
+    protected void onSaveInstanceState(Bundle outState) {
+        super.onSaveInstanceState(outState);
+        getSharedPreferences("ui", MODE_PRIVATE).edit()
+                .putInt("scrollLocal", scrollLocal)
+                .putInt("scrollFav", scrollFav)
+                .putInt("tab", tabIndex)
+                .apply();
+        outState.putInt("scrollLocal", scrollLocal);
+        outState.putInt("scrollFav", scrollFav);
+        outState.putInt("tabIndex", tabIndex);
+        outState.putInt("shownLimit", shownLimit);
+    }
+
+    private void restoreScroll() {
+        syncPageRefs();
+        if (listLocal != null) {
+            listLocal.setSelection(scrollLocal);
+        }
+        if (listFav != null) {
+            listFav.setSelection(scrollFav);
+        }
+    }
+
+    /**
+     * 搜索点歌后的主页定位：先高亮，等列表完成一次布局后再滚到目标行；
+     * 从播放页返回时 onResume 还会再调用一次，确保“回到主页能看到它”。
+     */
+    private void locateHomeSong(final String id) {
+        if (id == null) {
+            return;
+        }
+        applySearchHighlight(id);
+        locateHomeAttempt(id, 0, ++locateSeq);
+    }
+
+    /**
+     * 列表完成布局/Activity 恢复的时机不稳定：分多次重试，直到当前标签的目标行真的滚到附近。
+     * 每次重试前后都打日志，便于确认是“post 没跑”“ListView 未 attach”还是被后续刷新顶回顶部。
+     */
+    private void locateHomeAttempt(final String id, final int attempt, final int seq) {
+        long delay = attempt == 0 ? 140L : 380L;
+        main.postDelayed(new Runnable() {
+            @Override
+            public void run() {
+                if (seq != locateSeq || currentQuery().length() > 0) {
+                    return;
+                }
+                syncPageRefs();
+                final ListView cur = pageListForTab(favOnly);
+                final List<Song> curData = favOnly ? shownFav : shownLocal;
+                final int idx = indexOfVisible(curData, id);
+                Diag.log(MainActivity.this, "searchLocate attempt=" + attempt + " id=" + id
+                        + " tab=" + (favOnly ? "fav" : "local")
+                        + " idx=" + idx
+                        + " attached=" + (cur != null && cur.isAttachedToWindow())
+                        + " shown=" + (cur != null && cur.isShown())
+                        + " children=" + (cur == null ? -1 : cur.getChildCount())
+                        + " topBefore=" + (cur == null ? -1 : cur.getFirstVisiblePosition())
+                        + " listHash=" + System.identityHashCode(cur)
+                        + " qlen=" + currentQuery().length());
+                selectSong(id, pageListForTab(false), shownLocal);
+                selectSong(id, pageListForTab(true), shownFav);
+                main.postDelayed(new Runnable() {
+                    @Override
+                    public void run() {
+                        if (seq != locateSeq) {
+                            return;
+                        }
+                        syncPageRefs();
+                        ListView now = pageListForTab(favOnly);
+                        int nowIdx = indexOfVisible(favOnly ? shownFav : shownLocal, id);
+                        int top = now == null ? -1 : now.getFirstVisiblePosition();
+                        int expected = Math.max(0, nowIdx - 1);
+                        boolean ok = nowIdx >= 0 && Math.abs(top - expected) <= 2;
+                        Diag.log(MainActivity.this, "searchLocate check attempt=" + attempt
+                                + " id=" + id + " idx=" + nowIdx + " expectedTop=" + expected
+                                + " top=" + top + " ok=" + ok
+                                + " attached=" + (now != null && now.isAttachedToWindow())
+                                + " children=" + (now == null ? -1 : now.getChildCount())
+                                + " listHash=" + System.identityHashCode(now));
+                        if (!ok && attempt < 4 && currentQuery().length() == 0) {
+                            locateHomeAttempt(id, attempt + 1, seq);
+                        }
+                    }
+                }, 240L);
+            }
+        }, delay);
+    }
+
+    private int indexOfId(List<Song> data, String id) {
+        if (data == null || id == null) {
+            return -1;
+        }
+        for (int i = 0; i < data.size(); i++) {
+            if (id.equals(data.get(i).id)) {
+                return i;
+            }
+        }
+        return -1;
+    }
+
+    /** 在当前显示列表里找 id；找不到就按整理/合并后的同一组找代表行（当前歌的重复文件被隐藏时用）。 */
+    private int indexOfVisible(List<Song> data, String id) {
+        int idx = indexOfId(data, id);
+        if (idx >= 0) {
+            return idx;
+        }
+        if (data == null || id == null) {
+            return -1;
+        }
+        ensureGroupTokens();
+        String token = groupTokens.get(id);
+        if (token != null) {
+            for (int i = 0; i < data.size(); i++) {
+                Song item = data.get(i);
+                if (item != null && token.equals(groupTokens.get(tokenKey(item, i)))) {
+                    return i;
+                }
+            }
+        }
+        // 兜底：token 表异常/未命中时按基础歌名找当前显示行（当前歌可能被合并到收藏/最大版本）
+        Song target = songById(id);
+        if (target != null) {
+            String title = songTitleKey(target);
+            if (title.length() > 0) {
+                for (int i = 0; i < data.size(); i++) {
+                    Song item = data.get(i);
+                    if (item != null && title.equals(songTitleKey(item))) {
+                        return i;
+                    }
+                }
+            }
+        }
+        return -1;
+    }
+
+    private void scrollToCurrentSong() {
+        // 刚发起的 playSong（尤其删掉当前歌→播下一首、点歌换歌）服务里 currentSongId 要等 startPlay 才更新，
+        // 这期间它还是上一首；优先用本次目标 pendingSong，否则会去定位已不在列表的旧歌。
+        String currentId = pendingSong == null ? null : pendingSong.id;
+        if (currentId == null || currentId.length() == 0) {
+            currentId = PlayerService.currentSongId();
+        }
+        if (currentId == null) {
+            return;
+        }
+        syncPageRefs();
+        // syncPageRefs 已把字段校正到当前挂载页面；直接用字段避免页面切换初期 pageListForTab 返回 null
+        if (listLocal != null) {
+            selectSong(currentId, listLocal, shownLocal);
+        }
+        if (listFav != null) {
+            selectSong(currentId, listFav, shownFav);
+        }
+    }
+
+    /**
+     * 从底部播放条进入封面页后返回：回到原来的标签（本地音乐或我喜欢的），
+     * 定位到当前播放歌曲所在行。动态页面查找 + 两次延迟，覆盖页面重绑/布局。
+     */
+    private void locateCurrentAfterBar() {
+        // 主页列表默认只加载前 150 首；当前歌可能在第 600 行之外，先展开完整列表再定位
+        if (all.size() > shownLimit) {
+            shownLimit = Math.max(150, all.size());
+            if (currentQuery().length() == 0) {
+                applyFilter();
+            }
+        }
+        // 强制按最新曲库/收藏/开关重建分组，避免 token 表残留导致当前歌定位失败
+        invalidateGroupTokens();
+        final int seq = ++locateSeq;
+        Diag.log(this, "returnLocate start tab=" + (favOnly ? "fav" : "local")
+                + " currentId=" + PlayerService.currentSongId() + " pending="
+                + (pendingSong == null ? "null" : pendingSong.id));
+        // 从播放页返回时页面可能在 0.6s 后才重新 attach；分多次重试直到当前标签定位成功
+        long[] delays = new long[]{160L, 560L, 1000L, 1500L};
+        for (int i = 0; i < delays.length; i++) {
+            final int attempt = i;
+            main.postDelayed(new Runnable() {
+                @Override
+                public void run() {
+                    if (seq != locateSeq || currentQuery().length() > 0) {
+                        return;
+                    }
+                    syncPageRefs();
+                    String currentId = PlayerService.currentSongId();
+                    if (currentId == null && pendingSong != null) {
+                        currentId = pendingSong.id;
+                    }
+                    if (currentId == null) {
+                        return;
+                    }
+                    scrollToCurrentSong();
+                    List<Song> data = favOnly ? shownFav : shownLocal;
+                    ListView list = favOnly ? listFav : listLocal;
+                    int idx = indexOfVisible(data, currentId);
+                    int expected = Math.max(0, idx - 1);
+                    int top = list == null ? -1 : list.getFirstVisiblePosition();
+                    boolean ok = idx >= 0 && Math.abs(top - expected) <= 2;
+                    Diag.log(MainActivity.this, "returnLocate attempt=" + attempt
+                            + " tab=" + (favOnly ? "fav" : "local")
+                            + " currentId=" + currentId + " idx=" + idx
+                            + " expectedTop=" + expected + " top=" + top + " ok=" + ok
+                            + " attached=" + (list != null && list.isAttachedToWindow())
+                            + " localAttached=" + (listLocal != null && listLocal.isAttachedToWindow())
+                            + " favAttached=" + (listFav != null && listFav.isAttachedToWindow()));
+                    if (ok) {
+                        locateSeq++;
+                    }
+                }
+            }, delays[i]);
+        }
+    }
+
+    private void selectSong(final String id, final ListView list, final List<Song> data) {
+        if (list == null || data.isEmpty()) {
+            return;
+        }
+        ensureGroupTokens();
+        String targetToken = id == null ? null : groupTokens.get(id);
+        Song targetSong = songById(id);
+        String targetTitle = targetSong == null ? null : songTitleKey(targetSong);
+        int groupIndex = -1;
+        int found = -1;
+        for (int i = 0; i < data.size(); i++) {
+            Song item = data.get(i);
+            if (id.equals(item.id)) {
+                found = i;
+                break;
+            }
+            if (targetToken != null && groupIndex < 0 && item != null) {
+                String itemToken = groupTokens.get(tokenKey(item, i));
+                if (targetToken.equals(itemToken)) {
+                    groupIndex = i;
+                }
+            }
+        }
+        if (found < 0) {
+            found = groupIndex;
+        }
+        if (found < 0 && targetTitle != null && targetTitle.length() > 0) {
+            // token 表异常时按基础歌名兜底；当前歌被合并后通常能在同歌名行找到
+            for (int i = 0; i < data.size(); i++) {
+                Song item = data.get(i);
+                if (item != null && targetTitle.equals(songTitleKey(item))) {
+                    found = i;
+                    break;
+                }
+            }
+        }
+        if (found < 0) {
+            return;
+        }
+        final int target = Math.max(0, found - 1);
+        if (data == shownLocal) {
+            scrollLocal = target;
+        } else if (data == shownFav) {
+            scrollFav = target;
+        }
+        if (list.isAttachedToWindow()) {
+            // 页面正在暂停/恢复时 post 可能排在旧布局之后，先立刻定位一次
+            list.setSelectionFromTop(target, dp(8));
+        }
+        list.post(new Runnable() {
+            @Override
+            public void run() {
+                Diag.log(MainActivity.this, "selectSong apply local=" + (data == shownLocal)
+                        + " target=" + target + " attached=" + list.isAttachedToWindow()
+                        + " topBefore=" + list.getFirstVisiblePosition()
+                        + " children=" + list.getChildCount()
+                        + " count=" + (list.getAdapter() == null ? -1 : list.getAdapter().getCount()));
+                list.setSelection(target);
+                list.setSelectionFromTop(target, dp(8));
+            }
+        });
+    }
+
+
+    /** 右侧细滑块：可拖动快速定位 */
+    private class ScrollRail extends View {
+        private final android.os.Handler hideHandler = new android.os.Handler(android.os.Looper.getMainLooper());
+        private final Runnable hideTask = new Runnable() {
+            @Override
+            public void run() {
+                animate().alpha(0f).setDuration(300).start();
+            }
+        };
+        private final ListView target;
+        private final List<Song> data;
+
+        ScrollRail(Context context, ListView target, List<Song> data) {
+            super(context);
+            this.target = target;
+            this.data = data;
+            setAlpha(0f);
+        }
+
+        void show() {
+            hideHandler.removeCallbacks(hideTask);
+            if (getAlpha() < 1f) {
+                animate().alpha(1f).setDuration(160).start();
+            }
+            invalidate();
+            hideHandler.postDelayed(hideTask, 1000);
+        }
+
+        @Override
+        protected void onDraw(Canvas canvas) {
+            int h = getHeight();
+            int total = data.size();
+            if (total <= 1 || target == null) {
+                return;
+            }
+            int first = target.getFirstVisiblePosition();
+            float top = h * (first / (float) total);
+            float len = Math.max(dp(48), h * (1f / Math.max(1, total / 8f)));
+            Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
+            paint.setColor(ThemeKit.isDark(this.getContext()) ? 0x40FFFFFF : 0x33000000);
+            float cx = getWidth() - dp(3);
+            canvas.drawRoundRect(cx - dp(2), top, cx + dp(2), Math.min(h, top + len), dp(2), dp(2), paint);
+        }
+
+        @Override
+        public boolean onTouchEvent(MotionEvent event) {
+            if (target == null) {
+                return false;
+            }
+            if (event.getAction() == MotionEvent.ACTION_DOWN || event.getAction() == MotionEvent.ACTION_MOVE) {
+                show();
+                float ratio = Math.max(0f, Math.min(1f, event.getY() / Math.max(1f, getHeight())));
+                int index = (int) (ratio * Math.max(0, data.size() - 1));
+                target.setSelection(index);
+                invalidate();
+                return true;
+            }
+            return true;
+        }
+    }
+
+    /** 后台把整库封面补齐到本地：只补缺的，近 3 天失败过的跳过；串行+节流避免被限流。 */
+    private void prefetchCovers() {
+        new Thread(() -> {
+            try {
+                Thread.sleep(1500);
+                List<Song> snapshot = new ArrayList<>(all);
+                int total = snapshot.size();
+                int fetched = 0;
+                int checked = 0;
+                for (Song song : snapshot) {
+                    checked++;
+                    if (CoverCache.hasCover(MainActivity.this, song)
+                            || CoverCache.recentMiss(MainActivity.this, song.id)) {
+                        continue;
+                    }
+                    boolean ok = CoverCache.fetchToDisk(MainActivity.this, song);
+                    if (ok) {
+                        fetched++;
+                    }
+                    Thread.sleep(ok ? 120 : 220);
+                    if (fetched > 0 && fetched % 25 == 0) {
+                        final int got = fetched;
+                        final int at = checked;
+                        main.post(() -> {
+                            if (!scanning && statusView != null) {
+                                statusView.setText("封面补齐 " + got + " 张（已检查 " + at + "/" + total + "）");
+                            }
+                        });
+                    }
+                }
+                final int got = fetched;
+                main.post(() -> {
+                    if (!scanning && statusView != null) {
+                        statusView.setText(libraryCountLabel() + " · 本次新补封面 " + got + " 张");
+                    }
+                });
+            } catch (Exception ignored) {
+            }
+        }).start();
+    }
+
+    /**
+     * 联网核对「歌手/歌名」顺序：只有命中歌手的名字正好等于现在的歌名时才交换。
+     * 核对过的记进 namecheck.txt，之后不再重复请求；修正落盘到 namefix.json。
+     */
+    private void fixReversedNames() {
+        if (!Organize.enabled(this)) {
+            return;
+        }
+        new Thread(() -> {
+            int changed = 0;
+            try {
+                Thread.sleep(500);
+                for (Song song : new ArrayList<>(all)) {
+                    String base = SongName.base(song.name);
+                    if (!base.contains(" - ") && !base.contains("-")) {
+                        continue;
+                    }
+                    if (NameFix.has(song.name) || NameFix.isChecked(song.name)) {
+                        continue;
+                    }
+                    if (needsTagLookup(song)) {
+                        continue;   // 乱码名/未知歌手交给标签识别那一轮
+                    }
+                    if (nonMusic(song.name)) {
+                        continue;
+                    }
+                    String[] hit = CoverCache.lookup(song.name);
+                    NameFix.markChecked(MainActivity.this, song.name);
+                    if (hit == null) {
+                        Thread.sleep(120);
+                        continue;
+                    }
+                    String hitArtist = SongName.norm(hit[0]);
+                    String hitTitle = SongName.norm(hit[1]);
+                    String[] current = SongName.split(song.name);
+                    String currentArtist = SongName.norm(current[0]);
+                    String currentTitle = SongName.norm(current[1]);
+                    // 两边都要对得上才换：命中歌手 == 现在的歌名，且命中歌名 == 现在的歌手
+                    if (hitArtist.length() > 0 && hitTitle.length() > 1
+                            && hitArtist.equals(currentTitle)
+                            && !hitArtist.equals(currentArtist)
+                            && (currentArtist.contains(hitTitle) || hitTitle.contains(currentArtist))) {
+                        NameFix.put(MainActivity.this, song.name, hit[0], hit[1]);
+                        song.artist = hit[0];
+                        song.title = hit[1];
+                        changed++;
+                        android.util.Log.i("CloudMusic", "namefix " + song.name + " -> " + hit[0] + " / " + hit[1]);
+                    }
+                    Thread.sleep(300);
+                }
+            } catch (Exception ignored) {
+            }
+            NameFix.flush(MainActivity.this);
+            if (changed > 0) {
+                final int total = changed;
+                main.post(() -> {
+                    applyFilter();
+                    android.util.Log.i("CloudMusic", "namefix corrected=" + total);
+                });
+            }
+        }).start();
+    }
+
+    /** 名字像乱码，或者压根没有歌手：值得去音频标签里碰碰运气。 */
+    private boolean needsTagLookup(Song song) {
+        if (song == null || song.name == null) {
+            return false;
+        }
+        String[] parts = SongName.parts(song.name);
+        if (parts[0].length() == 0) {
+            return true;
+        }
+        return looksGarbage(parts[0]) || looksGarbage(parts[1]);
+    }
+
+    private boolean looksGarbage(String value) {
+        if (value == null) {
+            return false;
+        }
+        String text = value.trim();
+        if (text.length() < 6) {
+            return false;
+        }
+        if (text.matches("[0-9a-fA-F]{8,}")) {
+            return true;
+        }
+        return text.matches("[0-9_\\- .]{6,}");
+    }
+
+    private boolean isSaneTag(String artist, String title) {
+        if (artist == null || title == null) {
+            return false;
+        }
+        if (artist.length() == 0 || title.length() == 0 || artist.length() > 60 || title.length() > 60) {
+            return false;
+        }
+        if (artist.equalsIgnoreCase(title) || artist.matches(".*\\d{6,}.*") || title.matches(".*\\d{6,}.*")) {
+            return false;
+        }
+        return !looksGarbage(artist) && !looksGarbage(title);
+    }
+
+    /**
+     * ViewPager2 会预取/重绑页面，buildPage 会被多次调用；listLocal/listFav 字段可能指向
+     * 已经 detach 的旧页面（日志表现为 attached=false/shown=false，top 永远是旧值）。
+     * 这里每次从当前 ViewPager2 的 RecyclerView 子页面动态找当前/相邻标签页的 ListView 和空视图。
+     */
+    private View findPageForTab(boolean fav) {
+        if (pager == null) {
+            return null;
+        }
+        View rv = pager.getChildAt(0);
+        if (!(rv instanceof RecyclerView)) {
+            return null;
+        }
+        RecyclerView recycler = (RecyclerView) rv;
+        int current = pager.getCurrentItem();
+        View fallback = null;
+        for (int i = 0; i < recycler.getChildCount(); i++) {
+            View child = recycler.getChildAt(i);
+            int pos = recycler.getChildAdapterPosition(child);
+            if (pos == RecyclerView.NO_POSITION) {
+                continue;
+            }
+            if (((pos & 1) == 1) != fav) {
+                continue;
+            }
+            if (pos == current) {
+                return child;
+            }
+            if (fallback == null) {
+                fallback = child;
+            }
+        }
+        return fallback;
+    }
+
+    private ListView findListView(View root) {
+        if (root == null) {
+            return null;
+        }
+        if (root instanceof ListView) {
+            return (ListView) root;
+        }
+        if (root instanceof android.view.ViewGroup) {
+            android.view.ViewGroup group = (android.view.ViewGroup) root;
+            for (int i = 0; i < group.getChildCount(); i++) {
+                ListView found = findListView(group.getChildAt(i));
+                if (found != null) {
+                    return found;
+                }
+            }
+        }
+        return null;
+    }
+
+    /** 动态解析指定标签页的 ListView，并顺手把字段校正到真正挂载的页面。 */
+    private ListView pageListForTab(boolean fav) {
+        View page = findPageForTab(fav);
+        ListView list = page == null ? null : findListView(page);
+        if (list != null) {
+            if (fav) {
+                listFav = list;
+            } else {
+                listLocal = list;
+            }
+            return list;
+        }
+        ListView field = fav ? listFav : listLocal;
+        if (field != null && field.isAttachedToWindow()) {
+            return field;
+        }
+        return null;
+    }
+
+    private TextView pageEmptyForTab(boolean fav) {
+        View page = findPageForTab(fav);
+        View empty = page == null ? null : page.findViewWithTag(TAG_EMPTY);
+        if (empty instanceof TextView) {
+            if (fav) {
+                emptyFav = (TextView) empty;
+            } else {
+                emptyLocal = (TextView) empty;
+            }
+            return (TextView) empty;
+        }
+        return fav ? emptyFav : emptyLocal;
+    }
+
+    /** 所有依赖 listLocal/listFav/emptyLocal/emptyFav 的操作前先调用它。 */
+    private void syncPageRefs() {
+        if (pager == null) {
+            return;
+        }
+        pageListForTab(false);
+        pageListForTab(true);
+        pageEmptyForTab(false);
+        pageEmptyForTab(true);
+    }
+
+    private View buildPage(int index) {
+        final List<Song> data = index == 0 ? shownLocal : shownFav;
+        final SongAdapter adapter = index == 0 ? adapterLocal : adapterFav;
+        final boolean favPage = index == 1;
+        final ListView list = new ListView(this);
+        list.setDivider(null);
+        list.setDividerHeight(0);
+        list.setCacheColorHint(ThemeKit.bg(this));
+        list.setVerticalScrollBarEnabled(false);
+        list.setHorizontalScrollBarEnabled(false);
+        list.setScrollbarFadingEnabled(false);
+        // 按下时才显示淡灰，松开后透明。纯 ColorDrawable 不看状态：ListView 点击后 selector
+        // 矩形仍会保留，切歌/返回后（浅色模式最明显）会残留一条灰色背景。
+        android.graphics.drawable.StateListDrawable rowSelector =
+                new android.graphics.drawable.StateListDrawable();
+        rowSelector.addState(new int[]{android.R.attr.state_pressed}, new ColorDrawable(0x14000000));
+        rowSelector.addState(new int[]{android.R.attr.state_focused}, new ColorDrawable(0x14000000));
+        rowSelector.addState(new int[]{}, new ColorDrawable(0x00000000));
+        list.setSelector(rowSelector);
+        list.setPadding(0, dp(2), 0, dp(104));
+        list.setClipToPadding(false);
+        // 列表不要抢输入焦点：搜索时用户一直在打字，滚动/重绑列表不能把光标从搜索框顶掉
+        list.setFocusable(false);
+        list.setFocusableInTouchMode(false);
+        list.setAdapter(adapter);
+        list.setSelection(favPage ? scrollFav : scrollLocal);
+        list.setOnItemClickListener((parent, view, position, id) -> {
+            if (position >= 0 && position < data.size()) {
+                final Song picked = data.get(position);
+                final boolean fromSearch = currentQuery().length() > 0;
+                if (fromSearch) {
+                    // 搜索态：列表里是单独的匹配结果；点歌后清空搜索，回到完整列表并定位到这首歌
+                    pendingLocateId = picked.id;
+                    homeLocateId = picked.id;
+                    shownLimit = Math.max(150, all.size());
+                    Diag.log(this, "searchLocate click id=" + picked.id + " name=" + picked.name
+                            + " tab=" + (favPage ? "fav" : "local"));
+                    searchBox.setText("");
+                }
+                String nowPlayingId = PlayerService.currentSongId();
+                Song nowPlaying = songById(nowPlayingId);
+                if (nowPlaying == null) {
+                    nowPlaying = pendingSong;
+                }
+                // 正在播放的歌可能因为同名合并被另一个代表行替代；同一显示组也视为当前歌，不重播
+                boolean sameAsCurrent = nowPlaying != null && sameVisibleGroup(picked, nowPlaying)
+                        && (PlayerService.playing() || PlayerService.hasPrepared());
+                if (sameAsCurrent) {
+                    // 点的是正在播放/暂停的那首：保持进度继续，不从头重播
+                    Diag.log(this, "click current song keep playing " + picked.name
+                            + " playingId=" + nowPlayingId);
+                    bindBar(picked);
+                    applyPlaying(PlayerService.playing());
+                } else {
+                    playSong(picked);
+                }
+                if (fromSearch) {
+                    locateHomeSong(picked.id);
+                }
+                if (!fromSearch) {
+                    // 从列表点歌进播放页，返回后同样定位到当前播放歌曲。
+                    // 以前只有点底部播放条才置 locateCurrentOnReturn，点行进播放页返回不定位。
+                    locateCurrentOnReturn = true;
+                }
+                openPlayer();
+            }
+        });
+        list.setOnItemLongClickListener((parent, view, position, id) -> {
+            if (position >= 0 && position < data.size()) {
+                showDeleteDialog(data.get(position));
+                return true;
+            }
+            return false;
+        });
+
+        TextView empty = new TextView(this);
+        empty.setTag(TAG_EMPTY);
+        empty.setText(currentQuery().length() > 0
+                ? "没有找到匹配的歌曲。可输入汉字、拼音全拼、首字母或拼音+汉字混合（如 tianhou / th / tian后）。"
+                : (favPage ? "还没有收藏。点歌曲行里右侧的红心，收藏后出现在这里。" : "曲库为空。登录后点「扫描」。"));
+        empty.setTextColor(ThemeKit.sub(this));
+        empty.setTextSize(14);
+        empty.setGravity(Gravity.CENTER);
+        empty.setPadding(dp(24), dp(36), dp(24), dp(24));
+        list.setEmptyView(empty);
+
+        final ScrollRail rail = new ScrollRail(this, list, data);
+        android.widget.FrameLayout page = new android.widget.FrameLayout(this);
+        page.addView(list, new android.widget.FrameLayout.LayoutParams(
+                android.widget.FrameLayout.LayoutParams.MATCH_PARENT,
+                android.widget.FrameLayout.LayoutParams.MATCH_PARENT));
+        page.addView(empty, new android.widget.FrameLayout.LayoutParams(
+                android.widget.FrameLayout.LayoutParams.MATCH_PARENT,
+                android.widget.FrameLayout.LayoutParams.MATCH_PARENT));
+        android.widget.FrameLayout.LayoutParams railLp = new android.widget.FrameLayout.LayoutParams(
+                dp(10), android.widget.FrameLayout.LayoutParams.MATCH_PARENT);
+        railLp.gravity = Gravity.END;
+        page.addView(rail, railLp);
+
+        list.setOnScrollListener(new android.widget.AbsListView.OnScrollListener() {
+            @Override
+            public void onScrollStateChanged(android.widget.AbsListView view, int state) {
+                userScrolling = state != android.widget.AbsListView.OnScrollListener.SCROLL_STATE_IDLE;
+            }
+
+            @Override
+            public void onScroll(android.widget.AbsListView view, int first, int visible, int total) {
+                rail.show();
+                if (userScrolling) {
+                    if (favPage) {
+                        scrollFav = first;
+                    } else {
+                        scrollLocal = first;
+                    }
+                }
+                int matched = favPage ? totalFav : totalLocal;
+                if (total > 0 && first + visible >= total - 4 && data.size() < matched) {
+                    shownLimit += 150;
+                    applyFilter();
+                }
+            }
+        });
+
+        if (favPage) {
+            listFav = list;
+            emptyFav = empty;
+            railFav = rail;
+        } else {
+            listLocal = list;
+            emptyLocal = empty;
+            railLocal = rail;
+        }
+        return page;
+    }
+
+    /** 两页固定 ViewPager2：页里是 ListView，横向手势留给行自己的左滑。 */
+    private class PagesAdapter extends RecyclerView.Adapter<PagesAdapter.Holder> {
+
+        class Holder extends RecyclerView.ViewHolder {
+            final android.widget.FrameLayout host;
+
+            Holder(android.widget.FrameLayout host) {
+                super(host);
+                this.host = host;
+            }
+        }
+
+        @Override
+        public Holder onCreateViewHolder(android.view.ViewGroup parent, int viewType) {
+            android.widget.FrameLayout host = new android.widget.FrameLayout(MainActivity.this);
+            host.setLayoutParams(new RecyclerView.LayoutParams(
+                    RecyclerView.LayoutParams.MATCH_PARENT,
+                    RecyclerView.LayoutParams.MATCH_PARENT));
+            return new Holder(host);
+        }
+
+        @Override
+        public void onBindViewHolder(Holder holder, int position) {
+            View page = buildPage(position % 2);
+            if (page == null) {
+                return;
+            }
+            if (page.getParent() instanceof android.view.ViewGroup) {
+                ((android.view.ViewGroup) page.getParent()).removeView(page);
+            }
+            holder.host.removeAllViews();
+            holder.host.addView(page, new android.widget.FrameLayout.LayoutParams(
+                    android.widget.FrameLayout.LayoutParams.MATCH_PARENT,
+                    android.widget.FrameLayout.LayoutParams.MATCH_PARENT));
+        }
+
+        @Override
+        public int getItemCount() {
+            return PAGE_COUNT;
+        }
+    }
+
+    private boolean isSongCurrentlyPlaying(Song song) {
+        if (song == null || song.id == null) {
+            return false;
+        }
+        // 当前歌不只在 playing() 时算：暂停、缓冲、仅 prepared 的服务里当前歌曲
+        // 删歌时也必须先停掉/切下一首，否则会删掉正在使用的本地缓存或复播已删歌曲。
+        String playingId = PlayerService.currentSongId();
+        if (playingId != null && playingId.length() > 0) {
+            return playingId.equals(song.id);
+        }
+        return pendingSong != null && song.id.equals(pendingSong.id)
+                && (PlayerService.playing() || PlayerService.hasPrepared());
+    }
+
+    /** 当前播放源是不是手机本地文件（删除下载缓存时只有本地源会受影响） */
+    private boolean isCurrentPlaybackLocal(Song song) {
+        if (song == null || song.id == null) {
+            return false;
+        }
+        String url = PlayerService.currentUrlFor(song.id);
+        return url != null && (url.startsWith("/") || url.startsWith("file://"));
+    }
+
+    /** 删当前歌时，按当前标签页和播放模式找下一首；没有就返回 null */
+    private Song nextSongAfterDeleting(Song target) {
+        if (target == null || target.id == null || shown.isEmpty()) {
+            return null;
+        }
+        int index = -1;
+        for (int i = 0; i < shown.size(); i++) {
+            Song s = shown.get(i);
+            if (s != null && target.id.equals(s.id)) {
+                index = i;
+                break;
+            }
+        }
+        if (index < 0 || shown.size() <= 1) {
+            return null;
+        }
+        if (playMode() == 1) {
+            int pick = (int) (Math.random() * (shown.size() - 1));
+            if (pick >= index) {
+                pick++;
+            }
+            return shown.get(pick);
+        }
+        return shown.get((index + 1) % shown.size());
+    }
+
+    private void clearNowPlayingAfterDelete() {
+        prefetchBusy = false;
+        prefetchQueue.clear();
+        prefetchSongId = null;
+        mainDlPending = false;
+        try {
+            Intent stop = new Intent(this, PlayerService.class);
+            stop.setAction(PlayerService.ACTION_STOP);
+            startService(stop);
+        } catch (Throwable ignored) {
+        }
+        pendingSong = null;
+        if (barTitle != null) {
+            barTitle.setText("未在播放");
+        }
+        if (barSub != null) {
+            barSub.setText("");
+        }
+        if (barCover != null) {
+            barCover.setBitmap(null);
+            barCover.setTag(null);
+        }
+        applyPlaying(false);
+    }
+
+    /** 长按删除：从曲库移除并记住（可在设置里恢复），同时删除这首歌的手机缓存。 */
+    private void deleteFromLibrary(Song song) {
+        if (song == null) {
+            return;
+        }
+        boolean wasPlaying = isSongCurrentlyPlaying(song);
+        Song next = wasPlaying ? nextSongAfterDeleting(song) : null;
+        if (wasPlaying) {
+            // 先把正在出声的这首停掉，避免删文件后还在继续播
+            PlayerService.stopNow();
+        }
+        Downloads.cancel(song);
+        all.remove(song);
+        invalidateGroupTokens();
+        found.remove(song.id);
+        allIds.remove(song.id);
+        Deleted.add(this, song.id, song.name, song.size);
+        // 9.9.8：删除记录也随共享名单云同步（700ms 防抖自动上传删除墓碑）
+        DeletedSync.markDirty(this);
+        boolean cleared = AudioCache.clearLocal(this, song);
+        saveLibrary();
+        applyFilter();
+        refreshDownloadStates();
+        android.util.Log.i("CloudMusic", "deletedFromLibrary " + song.name + " remain=" + all.size());
+        statusView.setText(libraryCountLabel() + " · 已移除《" + displayName(song) + "》"
+                + (cleared ? "（缓存已删除）" : ""));
+        if (wasPlaying) {
+            if (next != null) {
+                Diag.log(this, "delete current -> next " + next.name);
+                playSong(next);
+            } else {
+                Diag.log(this, "delete current -> no next");
+                clearNowPlayingAfterDelete();
+                statusView.setText("已删除当前歌曲，没有下一首");
+            }
+        }
+    }
+
+    /** 毛玻璃单曲删除框：长按列表行弹出，可选择删手机缓存（保留曲库）或从曲库移除。 */
+    private void showDeleteDialog(final Song target) {
+        if (target == null) {
+            return;
+        }
+        java.io.File partFile = AudioCache.downloadPartFile(this, target);
+        Downloads.Info dlInfo = Downloads.info(target);
+        final boolean local = AudioCache.localFile(this, target) != null
+                || (partFile != null && partFile.exists() && partFile.length() > 0)
+                || dlInfo.state == Downloads.STATE_DOWNLOADING
+                || dlInfo.state == Downloads.STATE_PAUSED;
+        final android.app.Dialog dialog = new android.app.Dialog(this);
+        dialog.requestWindowFeature(android.view.Window.FEATURE_NO_TITLE);
+        dialog.setCanceledOnTouchOutside(false);
+
+        LinearLayout panel = new LinearLayout(this);
+        panel.setOrientation(LinearLayout.VERTICAL);
+        panel.setPadding(dp(22), dp(20), dp(22), dp(16));
+        panel.setBackground(Glass.dialogPanel(this));
+
+        TextView heading = new TextView(this);
+        heading.setText("单曲删除");
+        heading.setTextSize(17);
+        heading.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
+        heading.setTextColor(ThemeKit.text(this));
+        panel.addView(heading);
+
+        TextView body = new TextView(this);
+        body.setText(displayName(target) + "\n" + artistOf(target) + " · "
+                + SongAdapter.formatSize(target.size) + "\n\n"
+                + (local
+                ? "「从曲库删除」会从曲库移除，并删除手机上的缓存，下次扫描不再出现。\n"
+                + "「删除下载缓存」只删除手机上的文件，歌曲仍在曲库。\n"
+                + "误删可在 设置 → 已从曲库删除的歌曲 里恢复。"
+                : "会从曲库移除并删除手机上的缓存，下次扫描不再出现。\n"
+                + "误删可在 设置 → 已从曲库删除的歌曲 里恢复。"));
+        body.setTextSize(13);
+        body.setTextColor(ThemeKit.sub(this));
+        body.setLineSpacing(dp(2), 1f);
+        body.setPadding(0, dp(10), 0, dp(18));
+        panel.addView(body);
+
+        if (local) {
+            LinearLayout actions = new LinearLayout(this);
+            actions.setOrientation(LinearLayout.HORIZONTAL);
+            TextView deleteLibrary = dialogButton("从曲库删除", true);
+            TextView deleteCache = dialogButton("删除下载缓存", false);
+            LinearLayout.LayoutParams libLp = new LinearLayout.LayoutParams(0, dp(42), 1f);
+            libLp.rightMargin = dp(6);
+            LinearLayout.LayoutParams cacheLp = new LinearLayout.LayoutParams(0, dp(42), 1f);
+            cacheLp.leftMargin = dp(6);
+            actions.addView(deleteLibrary, libLp);
+            actions.addView(deleteCache, cacheLp);
+            panel.addView(actions);
+
+            // 取消放在最下面、整行按钮：误触时大概率点到取消
+            TextView cancel = dialogButton("取消", false);
+            LinearLayout.LayoutParams cancelLp = new LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT, dp(42));
+            cancelLp.topMargin = dp(12);
+            panel.addView(cancel, cancelLp);
+            cancel.setOnClickListener(v -> dialog.dismiss());
+
+            deleteLibrary.setOnClickListener(v -> {
+                Haptics.tap(this);
+                dialog.dismiss();
+                deleteFromLibrary(target);
+            });
+            deleteCache.setOnClickListener(v -> {
+                Haptics.tap(this);
+                dialog.dismiss();
+                boolean switching = isSongCurrentlyPlaying(target) && isCurrentPlaybackLocal(target);
+                Song next = switching ? nextSongAfterDeleting(target) : null;
+                if (switching) {
+                    PlayerService.stopNow();
+                }
+                Downloads.cancel(target);
+                boolean deleted = AudioCache.clearLocal(MainActivity.this, target);
+                Diag.log(MainActivity.this, "deleteLocal " + target.name + " deleted=" + deleted);
+                refreshDownloadStates();
+                statusView.setText(deleted ? "已删除下载缓存：" + displayName(target) : "没有找到下载缓存");
+                if (switching) {
+                    if (next != null) {
+                        Diag.log(MainActivity.this, "delete local -> next " + next.name);
+                        playSong(next);
+                    } else {
+                        clearNowPlayingAfterDelete();
+                        statusView.setText("已删除下载缓存，没有下一首");
+                    }
+                }
+            });
+        } else {
+            LinearLayout actions = new LinearLayout(this);
+            actions.setOrientation(LinearLayout.HORIZONTAL);
+            TextView cancel = dialogButton("取消", false);
+            TextView deleteLibrary = dialogButton("从曲库删除", true);
+            LinearLayout.LayoutParams cancelLp = new LinearLayout.LayoutParams(0, dp(42), 1f);
+            cancelLp.rightMargin = dp(6);
+            LinearLayout.LayoutParams okLp = new LinearLayout.LayoutParams(0, dp(42), 1f);
+            okLp.leftMargin = dp(6);
+            actions.addView(cancel, cancelLp);
+            actions.addView(deleteLibrary, okLp);
+            panel.addView(actions);
+            cancel.setOnClickListener(v -> dialog.dismiss());
+            deleteLibrary.setOnClickListener(v -> {
+                Haptics.tap(this);
+                dialog.dismiss();
+                deleteFromLibrary(target);
+            });
+        }
+        dialog.setContentView(panel);
+
+        android.view.Window window = dialog.getWindow();
+        if (window != null) {
+            window.setBackgroundDrawable(new ColorDrawable(0x00000000));
+            window.addFlags(android.view.WindowManager.LayoutParams.FLAG_DIM_BEHIND);
+            android.view.WindowManager.LayoutParams lp = window.getAttributes();
+            lp.dimAmount = 0.55f;
+            lp.width = (int) (getResources().getDisplayMetrics().widthPixels * 0.86f);
+            window.setAttributes(lp);
+        }
+        dialog.show();
+    }
+
+    private TextView dialogButton(String text, boolean danger) {
+        TextView tv = new TextView(this);
+        tv.setText(text);
+        tv.setTextSize(15);
+        tv.setGravity(Gravity.CENTER);
+        GradientDrawable bg = new GradientDrawable();
+        bg.setCornerRadius(dp(21));
+        if (danger) {
+            bg.setColor(ThemeKit.danger(this));
+            tv.setTextColor(ThemeKit.onAccent(this));
+        } else {
+            bg.setColor(ThemeKit.isDark(this) ? 0x2BFFFFFF : 0x14000000);
+            tv.setTextColor(ThemeKit.text(this));
+        }
+        tv.setBackground(bg);
+        return tv;
+    }
+
+    /** 边扫边出：把新找到的歌立刻并进列表（250ms 节流，避免频繁刷新） */
+    private long lastStreamRefreshAt;
+    private long scanStartMs;
+    private boolean resumed;
+    private boolean filterPending;
+    private int scanPages;
+    private String lastStampLocal = "";
+    private String lastStampFav = "";
+
+    /** 内容签名：覆盖条数、顺序和每行显示字段；只比首尾 id 会在排序/改名/换代表后漏 notify，导致点 A 播 B。 */
+    private static String stampOf(java.util.List<Song> list) {
+        if (list == null || list.isEmpty()) {
+            return "0";
+        }
+        StringBuilder sb = new StringBuilder(list.size() * 48);
+        sb.append(list.size()).append(':');
+        for (Song s : list) {
+            if (s == null) {
+                sb.append("null;");
+                continue;
+            }
+            sb.append(s.id).append('|').append(s.name).append('|')
+                    .append(s.artist).append('|').append(s.title).append('|')
+                    .append(s.size).append(';');
+        }
+        return sb.toString();
+    }
+
+    private void scheduleStream() {
+        long now = System.currentTimeMillis();
+        if (now - lastStreamAt < 250) {
+            return;
+        }
+        lastStreamAt = now;
+        main.post(this::streamNewSongs);
+    }
+
+    private void streamNewSongs() {
+        boolean changed = false;
+        for (Song song : found.values()) {
+            if (allIds.add(song.id)) {
+                all.add(song);
+                scanOrder.put(song.id, all.size() - 1);
+                changed = true;
+            }
+        }
+        if (changed) {
+            long now2 = System.currentTimeMillis();
+            // 扫描时每 250ms 就把整库重算两页 + 重绑一次太费，900ms 一次肉眼同样是“边扫边出”
+            if (now2 - lastStreamRefreshAt >= 900) {
+                lastStreamRefreshAt = now2;
+                Favorite.migrateLegacy(this, all);
+                applyFilter();
+            }
+            statusView.setText("扫描中：已找到 " + found.size() + " 首");
+        }
+    }
+
+    /** 0=顺序 1=随机 2=单曲循环 */
+    public static int playMode() {
+        MainActivity host = current;
+        if (host == null) {
+            return 0;
+        }
+        return host.getSharedPreferences("playback", MODE_PRIVATE).getInt("mode", 0);
+    }
+
+    private String shuffleStampFor(List<Song> list) {
+        StringBuilder sb = new StringBuilder();
+        if (list != null) {
+            for (Song s : list) {
+                if (s != null) {
+                    sb.append(s.id).append('|');
+                }
+            }
+        }
+        return sb.toString();
+    }
+
+    private void rebuildShuffleOrder(Song current) {
+        String curId = current == null ? null : current.id;
+        boolean currentInList = false;
+        ArrayList<String> rest = new ArrayList<>();
+        for (Song s : shown) {
+            if (s == null || s.id == null) {
+                continue;
+            }
+            if (curId != null && curId.equals(s.id)) {
+                currentInList = true;
+                continue;
+            }
+            rest.add(s.id);
+        }
+        java.util.Collections.shuffle(rest, new java.util.Random());
+        shuffleOrder.clear();
+        if (currentInList) {
+            shuffleOrder.add(curId);
+            shufflePos = 0;
+        } else {
+            shufflePos = -1;
+        }
+        shuffleOrder.addAll(rest);
+        shuffleListStamp = shuffleStampFor(shown);
+    }
+
+    private void ensureShuffleOrder(Song current) {
+        if (playMode() != 1) {
+            shuffleOrder.clear();
+            shufflePos = -1;
+            shuffleListStamp = "";
+            return;
+        }
+        String stamp = shuffleStampFor(shown);
+        if (shuffleOrder.isEmpty() || !stamp.equals(shuffleListStamp)) {
+            rebuildShuffleOrder(current);
+            return;
+        }
+        if (current != null && current.id != null) {
+            int at = shuffleOrder.indexOf(current.id);
+            if (at >= 0) {
+                shufflePos = at;
+            } else {
+                rebuildShuffleOrder(current);
+            }
+        }
+    }
+
+    private Song songById(String id) {
+        if (id == null) {
+            return null;
+        }
+        for (Song s : shown) {
+            if (s != null && id.equals(s.id)) {
+                return s;
+            }
+        }
+        for (Song s : all) {
+            if (s != null && id.equals(s.id)) {
+                return s;
+            }
+        }
+        return null;
+    }
+
+    /**
+     * 随机下一首。advance=false 用于预取/缓存（只查看下一首，不推进队列），
+     * advance=true 用于真正切歌；两边必须返回同一首歌，才能保证“缓存的就是下一首”。
+     */
+    private Song shuffleNextSong(Song current, boolean advance) {
+        if (playMode() != 1) {
+            return null;
+        }
+        ensureShuffleOrder(current);
+        if (shuffleOrder.isEmpty()) {
+            return null;
+        }
+        int curPos = current == null || current.id == null ? -1 : shuffleOrder.indexOf(current.id);
+        if (curPos < 0) {
+            int nextPos = 0;
+            if (advance) {
+                shufflePos = nextPos;
+            }
+            return songById(shuffleOrder.get(nextPos));
+        }
+        int nextPos = curPos + 1;
+        if (nextPos >= shuffleOrder.size()) {
+            if (shuffleOrder.size() <= 1) {
+                return current;
+            }
+            // 一轮随机放完：保留当前歌在队首，其余重新洗牌，避免刚放完又立刻重复
+            rebuildShuffleOrder(current);
+            nextPos = 1;
+            if (advance) {
+                shufflePos = nextPos;
+            }
+            return songById(shuffleOrder.get(nextPos));
+        }
+        if (advance) {
+            shufflePos = nextPos;
+        }
+        return songById(shuffleOrder.get(nextPos));
+    }
+
+    private Song shufflePrevSong(Song current) {
+        if (playMode() != 1) {
+            return null;
+        }
+        ensureShuffleOrder(current);
+        if (shuffleOrder.isEmpty()) {
+            return null;
+        }
+        int curPos = current == null || current.id == null ? -1 : shuffleOrder.indexOf(current.id);
+        if (curPos < 0) {
+            int prevPos = shuffleOrder.size() - 1;
+            shufflePos = prevPos;
+            return songById(shuffleOrder.get(prevPos));
+        }
+        int prevPos = curPos - 1;
+        if (prevPos < 0) {
+            prevPos = shuffleOrder.size() - 1;
+        }
+        shufflePos = prevPos;
+        return songById(shuffleOrder.get(prevPos));
+    }
+
+    /** 当前模式下的“下一首”，用于提前取链/缓存；单曲循环没有下一首。 */
+    private Song nextSongForMode(Song current) {
+        int mode = playMode();
+        if (mode == 2) {
+            return null;
+        }
+        if (mode == 1) {
+            return shuffleNextSong(current, false);
+        }
+        if (shown.isEmpty()) {
+            return null;
+        }
+        int index = current == null ? -1 : indexOfVisible(shown, current.id);
+        if (index < 0) {
+            return shown.get(0);
+        }
+        return shown.get((index + 1) % shown.size());
+    }
+
+    /** 预加载开着时，把已经拿到直链的“下一首”提前写进歌曲滚动缓存。 */
+    private void cacheNextAudio(Song song, String url) {
+        if (song == null || song.id == null || url == null || url.length() == 0) {
+            return;
+        }
+        if (!preloadEnabled()) {
+            return;
+        }
+        if (preloadNextId == null || !preloadNextId.equals(song.id)) {
+            return;
+        }
+        if (AudioCache.localFile(this, song) != null) {
+            return;
+        }
+        Diag.log(this, "preload next cache id=" + song.id);
+        AudioCache.download(getApplicationContext(), song, url);
+    }
+
+    /** 供播放服务在后台播完时回调 */
+    public void playNextFromService() {
+        // 自动下一首：不自动滚动主页列表（用户可能正在滑动/看歌）。
+        main.post(() -> playNext(false));
+    }
+
+    /**
+     * 临近播完时再补一次「下一首直链」预取：防止起播时那次预取失败、或歌太长直链过了 10 分钟 TTL。
+     * 此时还在播（active audio），小米不会冻 App；等服务在播完那一刻再取就来不及了。
+     */
+    public void prefetchNextForAuto() {
+        preloadNextId = null;
+        if (pendingSong == null || shown.isEmpty()) {
+            return;
+        }
+        Song next = nextSongForMode(pendingSong);
+        if (next == null || next.id == null || next.id.equals(pendingSong.id)) {
+            return;
+        }
+        if (AudioCache.localFile(this, next) != null) {
+            return;
+        }
+        boolean preload = preloadEnabled();
+        preloadNextId = preload ? next.id : null;
+        Long when = urlCacheTime.get(next.id);
+        if (fastUrlIds.contains(next.id) && urlCache.containsKey(next.id) && when != null
+                && System.currentTimeMillis() - when < AUTO_REFRESH_MS) {
+            if (preload) {
+                cacheNextAudio(next, urlCache.get(next.id));
+            }
+            return;
+        }
+        // 息屏后 WebView 的 fetch 会被 Chromium 挂起，等不到结果；优先走原生 HTTP 取链
+        nativePrefetchNext(next);
+        if (prefetchBusy) {
+            return;
+        }
+        // 旧直链不急着丢：万一这次刷新失败，快播完的下一首还能在 TTL 内先顶上
+        if (prefetchQueue.contains(next.id)) {
+            return;
+        }
+        prefetchQueue.add(next.id);
+        pumpPrefetch();
+    }
+
+    /** 原生预取：拿到最终 CDN 直链后写入 urlCache；与 WebView 预取并行，谁先成功谁生效。 */
+    private void nativePrefetchNext(final Song next) {
+        if (next == null || next.id == null) {
+            return;
+        }
+        long now = System.currentTimeMillis();
+        if (nativeFetchBusy) {
+            return;
+        }
+        if (next.id.equals(nativeFetchSongId) && now - nativeFetchAt < 6000L) {
+            return;
+        }
+        nativeFetchBusy = true;
+        nativeFetchSongId = next.id;
+        nativeFetchAt = now;
+        Diag.log(this, "prefetch native start id=" + next.id);
+        nativeResolve(next, new NativeCallback() {
+            @Override
+            public void onResult(String url, String error) {
+                nativeFetchBusy = false;
+                if (url == null || url.length() == 0) {
+                    Diag.log(MainActivity.this, "prefetch native fail id=" + next.id + " " + error);
+                    return;
+                }
+                fastUrlIds.add(next.id);
+                urlCache.put(next.id, url);
+                urlCacheTime.put(next.id, System.currentTimeMillis());
+                Diag.log(MainActivity.this, "prefetch native ok id=" + next.id + " host=" + hostOf(url));
+                cacheNextAudio(next, url);
+                if (next.id.equals(prefetchSongId) && prefetchBusy) {
+                    prefetchBusy = false;
+                    prefetchSongId = null;
+                }
+                pumpPrefetch();
+            }
+        });
+    }
+
+    private void refreshTabStyle(TextView local, TextView fav) {
+        if (local == null || fav == null) {
+            return;
+        }
+        boolean onFav = tabIndex == 1;
+        local.setTextColor(onFav ? ThemeKit.sub(this) : ThemeKit.text(this));
+        fav.setTextColor(onFav ? ThemeKit.text(this) : ThemeKit.sub(this));
+        local.setBackground(onFav ? null : Glass.segmentThumb(this));
+        fav.setBackground(onFav ? Glass.segmentThumb(this) : null);
+    }
+
+    @Override
+    public void onBackPressed() {
+        super.onBackPressed();
+    }
+}

@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
+
+    <!-- 发布包不申请悬浮窗权限、不注册桌面歌词服务：降低报毒/应用市场审核风险 -->
+    <uses-permission
+        android:name="android.permission.SYSTEM_ALERT_WINDOW"
+        tools:node="remove" />
+
+    <!-- 对外名称统一为“云盘音乐” -->
+    <application
+        android:label="云盘音乐"
+        tools:replace="android:label">
+        <service
+            android:name=".FloatLyricService"
+            tools:node="remove" />
+    </application>
+</manifest>

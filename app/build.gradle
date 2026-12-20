@@ -1,0 +1,74 @@
+import java.util.Properties
+
+plugins {
+    id 'com.android.application'
+}
+
+def keystoreProps = new Properties()
+def keystorePropsFile = rootProject.file('keystore.properties')
+if (keystorePropsFile.exists()) {
+    keystorePropsFile.withInputStream { keystoreProps.load(it) }
+}
+
+android {
+    namespace 'com.grok.cloudmusic'
+    compileSdk 34
+
+    buildFeatures {
+        buildConfig true
+    }
+
+    signingConfigs {
+        release {
+            if (keystorePropsFile.exists()) {
+                storeFile rootProject.file(keystoreProps['storeFile'])
+                storePassword keystoreProps['storePassword']
+                keyAlias keystoreProps['keyAlias']
+                keyPassword keystoreProps['keyPassword']
+                enableV1Signing true
+                enableV2Signing true
+                enableV3Signing true
+            }
+        }
+    }
+
+    defaultConfig {
+        applicationId 'com.grok.cloudmusic'
+        minSdk 24
+        targetSdk 34
+        versionCode 1019
+        versionName '9.17.0'
+        buildConfigField "boolean", "FLOAT_LYRIC", "true"
+    }
+
+    buildTypes {
+        release {
+            minifyEnabled false
+            if (keystorePropsFile.exists()) {
+                signingConfig signingConfigs.release
+            }
+            // 发布包不含悬浮窗权限/桌面歌词，降低报毒与应用市场审核风险
+            buildConfigField "boolean", "FLOAT_LYRIC", "false"
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_1_8
+        targetCompatibility JavaVersion.VERSION_1_8
+    }
+
+    lint {
+        abortOnError false
+    }
+}
+
+dependencies {
+    implementation 'androidx.viewpager2:viewpager2:1.1.0'
+    // Media3 / ExoPlayer：新版播放引擎（设置里的开关控制，默认关；旧 MediaPlayer 保留做灰度回退）
+    implementation 'androidx.media3:media3-exoplayer:1.4.1'
+    implementation 'androidx.media3:media3-common:1.4.1'
+    // MediaSession：让通知栏/锁屏显示成系统媒体卡片（封面 + 进度 + 上一首/播放/下一首）
+    implementation 'androidx.media3:media3-session:1.4.1'
+    // 登录页：向跨域登录 iframe 注入触摸/布局修复脚本（仅登录页使用）
+    implementation 'androidx.webkit:webkit:1.11.0'
+}
