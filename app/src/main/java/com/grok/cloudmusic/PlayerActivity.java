@@ -108,6 +108,17 @@ public class PlayerActivity extends Activity {
                         refreshFavIcon();
                         return;
                     }
+                    if (LyricSync.ACTION_LYRIC_SYNCED.equals(intent.getAction())) {
+                        // 云同步把远端较新的歌词/偏移写回账号层：当前歌立即重读（设备层仍是 canonical）。
+                        ArrayList<String> ids = intent.getStringArrayListExtra(LyricSync.EXTRA_CHANGED_IDS);
+                        String cur = id();
+                        if (ids == null || ids.contains(cur)) {
+                            Diag.log(PlayerActivity.this, "remote lyric sync refresh " + cur);
+                            loadOffset();
+                            loadMeta();
+                        }
+                        return;
+                    }
                     Song now = MainActivity.current == null ? null : MainActivity.current.currentSongPublic();
                     if (now != null && (song == null || song.id == null || !song.id.equals(now.id))) {
                         song = now;
@@ -665,7 +676,17 @@ public class PlayerActivity extends Activity {
 
     private File metaDir() {
         // 按登录账号分目录（accounts/<key>/meta）：换账号互不干扰，切回原账号复用缓存
+        if (song != null && DeviceStore.isDeviceSong(this, song)) {
+            return DeviceStore.lyricsDir(this);
+        }
         return AccountScope.metaDir(this);
+    }
+
+    private android.content.SharedPreferences chosenPrefs() {
+        if (song != null && DeviceStore.isDeviceSong(this, song)) {
+            return DeviceStore.chosenPrefs(this);
+        }
+        return AccountScope.chosenPrefs(this);
     }
 
     private File coverDir() {
@@ -686,7 +707,7 @@ public class PlayerActivity extends Activity {
         final String sid = id();
         String chosenLyric = null;
         try {
-            android.content.SharedPreferences sp = AccountScope.chosenPrefs(this);
+            android.content.SharedPreferences sp = chosenPrefs();
             chosenLyric = sp.getString("i:" + sid, null);
             if (chosenLyric == null) {
                 // 兼容旧版按文件名保存的歌词；新数据只按唯一 id 保存，避免同名歌曲串用
@@ -1477,6 +1498,7 @@ public class PlayerActivity extends Activity {
             // 自动下一首只由 PlayerService 触发，界面再跳一次会连跳两首。
             android.content.IntentFilter filter = new android.content.IntentFilter(PlayerService.ACTION_TRACK_STARTED);
             filter.addAction(Favorite.ACTION_FAVORITE_CHANGED);
+            filter.addAction(LyricSync.ACTION_LYRIC_SYNCED);
             try {
                 if (android.os.Build.VERSION.SDK_INT >= 33) {
                     registerReceiver(startedReceiver, filter, RECEIVER_NOT_EXPORTED);
@@ -1577,7 +1599,11 @@ public class PlayerActivity extends Activity {
 
     private void shiftOffset(int delta) {
         synchronized (Favorite.STATE_LOCK) {
-        offsetMs += delta;
+        // 统一口径：±500ms 步进、总范围 ±30s（与 iOS 对齐，PC 上限 15s 是其自身限制）。
+        int next = offsetMs + delta;
+        if (next > 30000) next = 30000;
+        if (next < -30000) next = -30000;
+        offsetMs = next;
         current = -2;
         highlight(indexAt(PlayerService.position() + offsetMs));
         String sid = song == null ? "" : song.id;
@@ -1586,8 +1612,12 @@ public class PlayerActivity extends Activity {
             java.io.FileOutputStream out = new java.io.FileOutputStream(new java.io.File(dir, safe(sid) + ".off"));
             out.write(Integer.toString(offsetMs).getBytes("UTF-8"));
             out.close();
-            // 歌词时间偏移改了就触发云同步
-            LyricSync.markDirty(this);
+            // 设备级歌曲：歌词/偏移只走设备层，不镜像账号层、不触发账号同步。
+            boolean device = song != null && DeviceStore.isDeviceSong(this, song);
+            if (!device) {
+                // 歌词时间偏移改了就触发云同步
+                LyricSync.markDirty(this);
+            }
         } catch (Exception ignored) {
         }
         }
@@ -1600,7 +1630,7 @@ public class PlayerActivity extends Activity {
         try {
             java.io.File f = new java.io.File(metaDir(), safe(sid) + ".off");
             if (f.exists()) {
-                offsetMs = Integer.parseInt(readText(f).trim());
+                offsetMs = Math.max(-30000, Math.min(30000, Integer.parseInt(readText(f).trim())));
             }
         } catch (Exception ignored) {
         }

@@ -349,9 +349,8 @@ public class PlayerService extends Service {
         String url = intent.getStringExtra(EXTRA_URL);
         String incoming = intent.getStringExtra(EXTRA_TITLE);
         String incomingId = intent.getStringExtra(EXTRA_SONG_ID);
-        if (incomingId != null && incomingId.length() > 0) {
-            currentSongId = incomingId;
-        }
+        // 9.19.23：每个起播请求都覆盖 songId；无 ID 的新请求必须清空，不能继承上一首导致重试解析/播放错歌。
+        currentSongId = incomingId == null ? "" : incomingId;
         if (incoming != null && incoming.length() > 0) {
             title = incoming;
         }
@@ -381,6 +380,7 @@ public class PlayerService extends Service {
             lastPlaybackKey = playbackKey;
             completionRetry = 0;
             lastCompletionRetryMs = 0;
+            consecutiveFailures = 0;
         }
         prepared = false;
         wantsPlay = true;
@@ -417,10 +417,7 @@ public class PlayerService extends Service {
                     releaseTransitionWakeLock();
                     Diag.log(PlayerService.this, "prepared title=" + title + " dur=" + mp.getDuration()
                             + " in " + (System.currentTimeMillis() - prepareStartedAt) + "ms");
-                    completionRetry = 0;
-                    lastCompletionRetryMs = 0;
                     mediaRetryPending = false;
-                    consecutiveFailures = 0;
                     autoSkipPending = false;
                     prepared = true;
                     boolean stayPaused = userPaused;
@@ -516,9 +513,15 @@ public class PlayerService extends Service {
         acquireWifiLock();
         Map<String, String> headers = new HashMap<String, String>();
         headers.put("User-Agent", DESKTOP_UA);
-        headers.put("Referer", "https://cloud.189.cn/");
+        headers.put("Referer", (currentSongId != null && currentSongId.startsWith(CloudResolver.MCLOUD_ID_PREFIX))
+                ? "https://yun.139.com/" : "https://cloud.189.cn/");
         try {
-            player.setDataSource(url);
+            if (url != null && (url.startsWith("http://") || url.startsWith("https://"))) {
+                // 9.19.20：旧 MediaPlayer 也必须真正带上 UA/Referer（之前构造了 headers 却没用）。
+                player.setDataSource(this, android.net.Uri.parse(url), headers);
+            } else {
+                player.setDataSource(url);
+            }
             player.prepareAsync();
             showNotification("缓冲中");
         } catch (Exception e) {
@@ -732,7 +735,8 @@ public class PlayerService extends Service {
             }
             lastPosition = 0;
             lastDuration = 0;
-            exo.prepare(url, true, cardTitle(), cardArtist(), cardArtwork(), currentSongId);
+            // 9.19.20：断流重试/刷新直链保留暂停意图；暂停中不能因为缓冲完成就自己出声。
+            exo.prepare(url, !userPaused, cardTitle(), cardArtist(), cardArtwork(), currentSongId);
             ensureMediaSession();
             showNotification("缓冲中");
             return true;
@@ -1241,10 +1245,7 @@ public class PlayerService extends Service {
                     + " in " + (System.currentTimeMillis() - prepareStartedAt) + "ms");
             lastDuration = durationMs;
             lastPosition = 0;
-            completionRetry = 0;
-            lastCompletionRetryMs = 0;
             mediaRetryPending = false;
-            consecutiveFailures = 0;
             autoSkipPending = false;
             prepared = true;
             boolean stayPaused = userPaused;
@@ -1260,6 +1261,9 @@ public class PlayerService extends Service {
                 exo.play();
             }
             if (stayPaused) {
+                if (exo != null) {
+                    try { exo.pause(); } catch (Throwable ignored) { }
+                }
                 Diag.log(PlayerService.this, "exo prepared while pause requested -> stay paused");
             } else {
                 userPaused = false;
@@ -1506,7 +1510,7 @@ public class PlayerService extends Service {
                 String resolved = null;
                 Throwable error = null;
                 try {
-                    resolved = CloudUrlResolver.resolve(getApplicationContext(), songId);
+                    resolved = CloudResolver.resolve(getApplicationContext(), songId);
                 } catch (Throwable t) {
                     error = t;
                 }
@@ -1800,7 +1804,8 @@ public class PlayerService extends Service {
             statusLyricStamp = stamp;
             String chosen = null;
             try {
-                android.content.SharedPreferences sp = AccountScope.chosenPrefs(this);
+                android.content.SharedPreferences sp = DeviceStore.isDeviceSongId(this, sid)
+                        ? DeviceStore.chosenPrefs(this) : AccountScope.chosenPrefs(this);
                 chosen = sp.getString("i:" + sid, null);
                 if (chosen == null) {
                     if (title != null) {
@@ -1904,27 +1909,33 @@ public class PlayerService extends Service {
     @Override
     public void onDestroy() {
         Diag.log(this, "service onDestroy");
-        releaseTransitionWakeLock();
-        stopMediaTicker();
+        teardownPlaybackResources();
+        super.onDestroy();
+    }
+
+    /** 幂等统一回收：停引擎/定时器/看门狗/WiFi锁/过渡锁/音频焦点/媒体会话/前台通知。 */
+    private void teardownPlaybackResources() {
+        playbackToken++;
+        wantsPlay = false;
+        prepared = false;
         autoSkipPending = false;
-        saveHandler.removeCallbacks(saveTicker);
-        saveProgress();
+        mediaRetryPending = false;
+        try { saveProgress(); } catch (Throwable ignored) { }
+        try { saveHandler.removeCallbacksAndMessages(null); } catch (Throwable ignored) { }
+        try { watchdog.removeCallbacksAndMessages(null); } catch (Throwable ignored) { }
+        try { stopMediaTicker(); } catch (Throwable ignored) { }
+        releaseTransitionWakeLock();
+        releaseWifiLock();
         try {
             AudioManager am = (AudioManager) getSystemService(AUDIO_SERVICE);
-            if (am != null) {
-                am.abandonAudioFocus(focusListener);
-            }
+            if (am != null) am.abandonAudioFocus(focusListener);
         } catch (Throwable ignored) {
         }
-        if (instance == this) {
-            instance = null;
-        }
-        prepared = false;
         releaseLegacy();
         releaseExo();
         releaseMediaSession();
         releaseLegacySession();
-        super.onDestroy();
+        if (instance == this) instance = null;
     }
 
     public static void startPlay(Context context, String url, String title) {
@@ -2112,22 +2123,13 @@ public class PlayerService extends Service {
     /** 切歌时立刻停掉当前音频，避免“界面换了声音没换” */
     public static void stopNow() {
         PlayerService service = instance;
-        if (service != null && service.hasEngine()) {
-            Diag.log(service, "stopNow engine=" + service.engineName());
-            // 立刻停掉引擎后，之前的重试/取链回调也要失效，不能在 stopNow 后把歌又放起来
-            service.playbackToken++;
-            service.wantsPlay = false;
-            service.saveHandler.removeCallbacksAndMessages(null);
-            if (service.exo != null) {
-                service.releaseExo();
-            } else if (service.player != null) {
-                try {
-                    service.player.reset();
-                } catch (Exception ignored) {
-                }
-            }
-            service.prepared = false;
-            service.publishState(false);
+        if (service != null) {
+            Diag.log(service, "stopNow full teardown engine=" + service.engineName());
+            // 立刻停掉引擎并完整释放资源；之前的重试/取链回调因 token 递增全部失效，不能在 stopNow 后把歌又放起来。
+            service.teardownPlaybackResources();
+            try { service.publishState(false); } catch (Throwable ignored) { }
+            try { service.stopForeground(true); } catch (Throwable ignored) { }
+            try { service.stopSelf(); } catch (Throwable ignored) { }
         }
     }
 }

@@ -348,7 +348,9 @@ public final class ParallelHttpDataSource extends BaseDataSource {
             active.add(conn);
             int code = conn.getResponseCode();
             if (code == 416) {
-                return null;
+                // 9.19.32：只有请求位置正好等于已知总长才是合法 EOF；其它 416 是错位/错误响应，不能当正常结束。
+                if (totalLength > 0 && start == totalLength) return null;
+                throw new IOException("range 416 start=" + start + " total=" + totalLength);
             }
             if (code == 401 || code == 403 || code == 410) {
                 throw new HttpStatusException(code);
@@ -360,17 +362,29 @@ public final class ParallelHttpDataSource extends BaseDataSource {
                 throw new IOException("http " + code);
             }
             String cr = conn.getHeaderField("Content-Range");
-            if (cr != null) {
-                int slash = cr.lastIndexOf('/');
-                if (slash >= 0) {
-                    try {
-                        long total = Long.parseLong(cr.substring(slash + 1).trim());
-                        if (total > 0) {
-                            totalLength = total;
-                        }
-                    } catch (Exception ignored) {
-                    }
+            if (code == 206) {
+                if (cr == null) throw new IOException("206 missing Content-Range");
+                try {
+                    String h = cr.trim();
+                    if (!h.toLowerCase(java.util.Locale.US).startsWith("bytes ")) throw new IllegalArgumentException("unit");
+                    String range = h.substring(6).trim();
+                    int dash = range.indexOf('-');
+                    int slash = range.indexOf('/');
+                    if (dash <= 0 || slash <= dash) throw new IllegalArgumentException("format");
+                    long rs = Long.parseLong(range.substring(0, dash).trim());
+                    long re = Long.parseLong(range.substring(dash + 1, slash).trim());
+                    long rt = Long.parseLong(range.substring(slash + 1).trim());
+                    if (rs != start || re < rs || rt <= 0 || re >= rt) throw new IOException("bad range start=" + rs + " end=" + re + " total=" + rt);
+                    if (totalLength > 0 && totalLength != rt) throw new IOException("range total changed " + totalLength + " -> " + rt);
+                    totalLength = rt;
+                } catch (IOException e) {
+                    throw e;
+                } catch (Throwable t) {
+                    throw new IOException("bad Content-Range " + cr, t);
                 }
+            } else {
+                long cl = conn.getContentLengthLong();
+                if (cl > 0) totalLength = cl;
             }
             in = conn.getInputStream();
             byte[] buf = new byte[CHUNK_SIZE];
@@ -383,10 +397,14 @@ public final class ParallelHttpDataSource extends BaseDataSource {
                 n += r;
             }
             if (n == 0) {
-                return null;
+                if (totalLength > 0 && start >= totalLength) return null;
+                throw new IOException("unexpected eof at " + start + " total=" + totalLength);
             }
             if (n == CHUNK_SIZE) {
                 return buf;
+            }
+            if (totalLength <= 0 || start + n < totalLength) {
+                throw new IOException("short read at " + start + " got=" + n + " total=" + totalLength);
             }
             byte[] trimmed = new byte[n];
             System.arraycopy(buf, 0, trimmed, 0, n);

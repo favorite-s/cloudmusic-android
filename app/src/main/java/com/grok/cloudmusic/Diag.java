@@ -31,14 +31,15 @@ public class Diag {
      */
     public static boolean verbose(Context context) {
         return context != null
-                && context.getSharedPreferences("ui", Context.MODE_PRIVATE).getBoolean("diagVerbose", true);
+                && context.getSharedPreferences("ui", Context.MODE_PRIVATE).getBoolean("diagVerbose", BuildConfig.DEBUG);
     }
 
     public static void log(Context context, String message) {
         if (context == null) {
             return;
         }
-        if (!context.getSharedPreferences("ui", Context.MODE_PRIVATE).getBoolean("diag", true)) {
+        // 发布包默认不落盘诊断日志（包含歌名/主机等使用痕迹）；用户可在设置里显式开启，debug 构建保持默认开启。
+        if (!context.getSharedPreferences("ui", Context.MODE_PRIVATE).getBoolean("diag", BuildConfig.DEBUG)) {
             return;
         }
         try {
@@ -65,7 +66,7 @@ public class Diag {
             @Override
             public void uncaughtException(Thread thread, Throwable error) {
                 try {
-                    if (app.getSharedPreferences("ui", Context.MODE_PRIVATE).getBoolean("diag", true)) {
+        if (app.getSharedPreferences("ui", Context.MODE_PRIVATE).getBoolean("diag", BuildConfig.DEBUG)) {
                         StringWriter writer = new StringWriter();
                         if (error != null) {
                             error.printStackTrace(new PrintWriter(writer));

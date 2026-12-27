@@ -1,0 +1,2204 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<issues format="6" by="lint 8.5.2" type="baseline" client="gradle" dependencies="false" name="AGP (8.5.2)" variant="all" version="8.5.2">
+
+    <issue
+        id="ApplySharedPref"
+        message="Consider using `apply()` instead; `commit` writes its data to persistent storage immediately, whereas `apply` will handle it in the background"
+        errorLine1="                .edit().putString(KEY_ACTIVE, p).commit();"
+        errorLine2="                                                 ~~~~~~~~">
+        <location
+            file="src/main/java/com/grok/cloudmusic/CloudAccounts.java"
+            line="51"
+            column="50"/>
+    </issue>
+
+    <issue
+        id="ApplySharedPref"
+        message="Consider using `apply()` instead; `commit` writes its data to persistent storage immediately, whereas `apply` will handle it in the background"
+        errorLine1="                    context.getSharedPreferences(PREF, Context.MODE_PRIVATE).edit().clear().commit();"
+        errorLine2="                                                                                            ~~~~~~~~">
+        <location
+            file="src/main/java/com/grok/cloudmusic/FavoritesSync.java"
+            line="187"
+            column="93"/>
+    </issue>
+
+    <issue
+        id="ApplySharedPref"
+        message="Consider using `apply()` instead; `commit` writes its data to persistent storage immediately, whereas `apply` will handle it in the background"
+        errorLine1="            AccountScope.chosenPrefs(context).edit().clear().commit();"
+        errorLine2="                                                             ~~~~~~~~">
+        <location
+            file="src/main/java/com/grok/cloudmusic/LyricSync.java"
+            line="407"
+            column="62"/>
+    </issue>
+
+    <issue
+        id="ApplySharedPref"
+        message="Consider using `apply()` instead; `commit` writes its data to persistent storage immediately, whereas `apply` will handle it in the background"
+        errorLine1="        sp(c).edit().remove(KEY_AUTH).remove(KEY_AUTH_ENC).remove(&quot;savedAt&quot;).commit();"
+        errorLine2="                                                                             ~~~~~~~~">
+        <location
+            file="src/main/java/com/grok/cloudmusic/McloudClient.java"
+            line="144"
+            column="78"/>
+    </issue>
+
+    <issue
+        id="DefaultLocale"
+        message="Implicitly using the default locale is a common source of bugs: Use `toLowerCase(Locale)` instead. For strings meant to be internal use `Locale.ROOT`, otherwise `Locale.getDefault()`."
+        errorLine1="        String clean = newKey.replaceAll(&quot;[^A-Za-z0-9_-]&quot;, &quot;&quot;).toLowerCase();"
+        errorLine2="                                                               ~~~~~~~~~~~">
+        <location
+            file="src/main/java/com/grok/cloudmusic/AccountScope.java"
+            line="290"
+            column="64"/>
+    </issue>
+
+    <issue
+        id="NewApi"
+        message="Field requires API level 29 (current min is 24): `android.provider.MediaStore.Downloads#EXTERNAL_CONTENT_URI`"
+        errorLine1="        Uri uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values);"
+        errorLine2="                                  ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~">
+        <location
+            file="src/main/java/com/grok/cloudmusic/LogExport.java"
+            line="94"
+            column="35"/>
+    </issue>
+
+    <issue
+        id="NewApi"
+        message="Call requires API level 26 (current min is 24): `android.webkit.WebSettings#setSafeBrowsingEnabled`"
+        errorLine1="            settings.setSafeBrowsingEnabled(true);"
+        errorLine2="                     ~~~~~~~~~~~~~~~~~~~~~~">
+        <location
+            file="src/main/java/com/grok/cloudmusic/LoginActivity.java"
+            line="195"
+            column="22"/>
+    </issue>
+
+    <issue
+        id="NewApi"
+        message="Call requires API level 26 (current min is 24): `android.webkit.WebSettings#setSafeBrowsingEnabled`"
+        errorLine1="            settings.setSafeBrowsingEnabled(true);"
+        errorLine2="                     ~~~~~~~~~~~~~~~~~~~~~~">
+        <location
+            file="src/main/java/com/grok/cloudmusic/MainActivity.java"
+            line="1029"
+            column="22"/>
+    </issue>
+
+    <issue
+        id="NewApi"
+        message="Call requires API level 26 (current min is 24): `android.webkit.WebSettings#setSafeBrowsingEnabled`"
+        errorLine1="            settings.setSafeBrowsingEnabled(true);"
+        errorLine2="                     ~~~~~~~~~~~~~~~~~~~~~~">
+        <location
+            file="src/main/java/com/grok/cloudmusic/MainActivity.java"
+            line="1291"
+            column="22"/>
+    </issue>
+
+    <issue
+        id="NewApi"
+        message="Call requires API level 26 (current min is 24): `android.webkit.WebSettings#setSafeBrowsingEnabled`"
+        errorLine1="            st.setSafeBrowsingEnabled(true);"
+        errorLine2="               ~~~~~~~~~~~~~~~~~~~~~~">
+        <location
+            file="src/main/java/com/grok/cloudmusic/McloudActivity.java"
+            line="317"
+            column="16"/>
+    </issue>
+
+    <issue
+        id="ForegroundServiceType"
+        message="To call `Service.startForeground()`, the `&lt;service>` element of manifest file must have the `foregroundServiceType` attribute specified"
+        errorLine1="            startForeground(9, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK);"
+        errorLine2="            ~~~~~~~~~~~~~~~">
+        <location
+            file="src/main/java/com/grok/cloudmusic/FloatLyricService.java"
+            line="102"
+            column="13"/>
+    </issue>
+
+    <issue
+        id="ForegroundServiceType"
+        message="To call `Service.startForeground()`, the `&lt;service>` element of manifest file must have the `foregroundServiceType` attribute specified"
+        errorLine1="            startForeground(9, n);"
+        errorLine2="            ~~~~~~~~~~~~~~~">
+        <location
+            file="src/main/java/com/grok/cloudmusic/FloatLyricService.java"
+            line="104"
+            column="13"/>
+    </issue>
+
+    <issue
+        id="ForegroundServiceType"
+        message="To call `Service.startForeground()`, the `&lt;service>` element of manifest file must have the `foregroundServiceType` attribute specified"
+        errorLine1="            startForeground(NOTIF_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK);"
+        errorLine2="            ~~~~~~~~~~~~~~~">
+        <location
+            file="src/main/java/com/grok/cloudmusic/PlayerService.java"
+            line="1721"
+            column="13"/>
+    </issue>
+
+    <issue
+        id="ForegroundServiceType"
+        message="To call `Service.startForeground()`, the `&lt;service>` element of manifest file must have the `foregroundServiceType` attribute specified"
+        errorLine1="            startForeground(NOTIF_ID, notification);"
+        errorLine2="            ~~~~~~~~~~~~~~~">
+        <location
+            file="src/main/java/com/grok/cloudmusic/PlayerService.java"
+            line="1723"
+            column="13"/>
+    </issue>
+
+    <issue
+        id="ForegroundServiceType"
+        message="To call `Service.startForeground()`, the `&lt;service>` element of manifest file must have the `foregroundServiceType` attribute specified"
+        errorLine1="            startForeground(NOTIF_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC);"
+        errorLine2="            ~~~~~~~~~~~~~~~">
+        <location
+            file="src/main/java/com/grok/cloudmusic/ScanService.java"
+            line="62"
+            column="13"/>
+    </issue>
+
+    <issue
+        id="ForegroundServiceType"
+        message="To call `Service.startForeground()`, the `&lt;service>` element of manifest file must have the `foregroundServiceType` attribute specified"
+        errorLine1="            startForeground(NOTIF_ID, notification);"
+        errorLine2="            ~~~~~~~~~~~~~~~">
+        <location
+            file="src/main/java/com/grok/cloudmusic/ScanService.java"
+            line="64"
+            column="13"/>
+    </issue>
+
+    <issue
+        id="UnspecifiedRegisterReceiverFlag"
+        message="`playReceiver` is missing `RECEIVER_EXPORTED` or `RECEIVER_NOT_EXPORTED` flag for unprotected broadcasts registered for com.grok.cloudmusic.STATE_CHANGED, com.grok.cloudmusic.TRACK_ENDED, com.grok.cloudmusic.TRACK_FAILED, com.grok.cloudmusic.FAVORITE_CHANGED, com.grok.cloudmusic.DELETED_CHANGED"
+        errorLine1="                registerReceiver(playReceiver, filter);"
+        errorLine2="                ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~">
+        <location
+            file="src/main/java/com/grok/cloudmusic/MainActivity.java"
+            line="4211"
+            column="17"/>
+    </issue>
+
+    <issue
+        id="UnspecifiedRegisterReceiverFlag"
+        message="`startedReceiver` is missing `RECEIVER_EXPORTED` or `RECEIVER_NOT_EXPORTED` flag for unprotected broadcasts registered for com.grok.cloudmusic.TRACK_STARTED, com.grok.cloudmusic.FAVORITE_CHANGED, com.grok.cloudmusic.ACTION_LYRIC_SYNCED"
+        errorLine1="                    registerReceiver(startedReceiver, filter);"
+        errorLine2="                    ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~">
+        <location
+            file="src/main/java/com/grok/cloudmusic/PlayerActivity.java"
+            line="1506"
+            column="21"/>
+    </issue>
+
+    <issue
+        id="GradleDependency"
+        message="A newer version of androidx.media3:media3-exoplayer than 1.4.1 is available: 1.11.2"
+        errorLine1="    implementation &apos;androidx.media3:media3-exoplayer:1.4.1&apos;"
+        errorLine2="                   ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~">
+        <location
+            file="build.gradle"
+            line="81"
+            column="20"/>
+    </issue>
+
+    <issue
+        id="GradleDependency"
+        message="A newer version of androidx.media3:media3-common than 1.4.1 is available: 1.11.2"
+        errorLine1="    implementation &apos;androidx.media3:media3-common:1.4.1&apos;"
+        errorLine2="                   ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~">
+        <location
+            file="build.gradle"
+            line="82"
+            column="20"/>
+    </issue>
+
+    <issue
+        id="GradleDependency"
+        message="A newer version of androidx.media3:media3-session than 1.4.1 is available: 1.11.2"
+        errorLine1="    implementation &apos;androidx.media3:media3-session:1.4.1&apos;"
+        errorLine2="                   ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~">
+        <location
+            file="build.gradle"
+            line="84"
+            column="20"/>
+    </issue>
+
+    <issue
+        id="GradleDependency"
+        message="A newer version of androidx.webkit:webkit than 1.11.0 is available: 1.18.0"
+        errorLine1="    implementation &apos;androidx.webkit:webkit:1.11.0&apos;"
+        errorLine2="                   ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~">
+        <location
+            file="build.gradle"
+            line="86"
+            column="20"/>
+    </issue>
+
+    <issue
+        id="UnsafeOptInUsageError"
+        message="This declaration is opt-in and its usage should be marked with `@androidx.media3.common.util.UnstableApi` or `@OptIn(markerClass = androidx.media3.common.util.UnstableApi.class)`"
+        errorLine1="                    .setUserAgent(PlayerService.DESKTOP_UA)"
+        errorLine2="                     ~~~~~~~~~~~~">
+        <location
+            file="src/main/java/com/grok/cloudmusic/ExoEngine.java"
+            line="163"
+            column="22"/>
+    </issue>
+
+    <issue
+        id="UnsafeOptInUsageError"
+        message="This declaration is opt-in and its usage should be marked with `@androidx.media3.common.util.UnstableApi` or `@OptIn(markerClass = androidx.media3.common.util.UnstableApi.class)`"
+        errorLine1="                    .setDefaultRequestProperties(headers)"
+        errorLine2="                     ~~~~~~~~~~~~~~~~~~~~~~~~~~~">
+        <location
+            file="src/main/java/com/grok/cloudmusic/ExoEngine.java"
+            line="164"
+            column="22"/>
+    </issue>
+
+    <issue
+        id="UnsafeOptInUsageError"
+        message="This declaration is opt-in and its usage should be marked with `@androidx.media3.common.util.UnstableApi` or `@OptIn(markerClass = androidx.media3.common.util.UnstableApi.class)`"
+        errorLine1="                    .setAllowCrossProtocolRedirects(true)"
+        errorLine2="                     ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~">
+        <location
+            file="src/main/java/com/grok/cloudmusic/ExoEngine.java"
+            line="165"
+            column="22"/>
+    </issue>
+
+    <issue
+        id="UnsafeOptInUsageError"
+        message="This declaration is opt-in and its usage should be marked with `@androidx.media3.common.util.UnstableApi` or `@OptIn(markerClass = androidx.media3.common.util.UnstableApi.class)`"
+        errorLine1="                    .setConnectTimeoutMs(15000)"
+        errorLine2="                     ~~~~~~~~~~~~~~~~~~~">
+        <location
+            file="src/main/java/com/grok/cloudmusic/ExoEngine.java"
+            line="166"
+            column="22"/>
+    </issue>
+
+    <issue
+        id="UnsafeOptInUsageError"
+        message="This declaration is opt-in and its usage should be marked with `@androidx.media3.common.util.UnstableApi` or `@OptIn(markerClass = androidx.media3.common.util.UnstableApi.class)`"
+        errorLine1="                    .setReadTimeoutMs(20000);"
+        errorLine2="                     ~~~~~~~~~~~~~~~~">
+        <location
+            file="src/main/java/com/grok/cloudmusic/ExoEngine.java"
+            line="167"
+            column="22"/>
+    </issue>
+
+    <issue
+        id="UnsafeOptInUsageError"
+        message="This declaration is opt-in and its usage should be marked with `@androidx.media3.common.util.UnstableApi` or `@OptIn(markerClass = androidx.media3.common.util.UnstableApi.class)`"
+        errorLine1="        DefaultLoadControl loadControl = new DefaultLoadControl.Builder()"
+        errorLine2="        ~~~~~~~~~~~~~~~~~~">
+        <location
+            file="src/main/java/com/grok/cloudmusic/ExoEngine.java"
+            line="173"
+            column="9"/>
+    </issue>
+
+    <issue
+        id="UnsafeOptInUsageError"
+        message="This declaration is opt-in and its usage should be marked with `@androidx.media3.common.util.UnstableApi` or `@OptIn(markerClass = androidx.media3.common.util.UnstableApi.class)`"
+        errorLine1="        DefaultLoadControl loadControl = new DefaultLoadControl.Builder()"
+        errorLine2="                                         ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~">
+        <location
+            file="src/main/java/com/grok/cloudmusic/ExoEngine.java"
+            line="173"
+            column="42"/>
+    </issue>
+
+    <issue
+        id="UnsafeOptInUsageError"
+        message="This declaration is opt-in and its usage should be marked with `@androidx.media3.common.util.UnstableApi` or `@OptIn(markerClass = androidx.media3.common.util.UnstableApi.class)`"
+        errorLine1="                .setBufferDurationsMs(BUFFER_MIN_MS, BUFFER_MAX_MS,"
+        errorLine2="                 ~~~~~~~~~~~~~~~~~~~~">
+        <location
+            file="src/main/java/com/grok/cloudmusic/ExoEngine.java"
+            line="174"
+            column="18"/>
+    </issue>
+
+    <issue
+        id="UnsafeOptInUsageError"
+        message="This declaration is opt-in and its usage should be marked with `@androidx.media3.common.util.UnstableApi` or `@OptIn(markerClass = androidx.media3.common.util.UnstableApi.class)`"
+        errorLine1="                .setPrioritizeTimeOverSizeThresholds(true)"
+        errorLine2="                 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~">
+        <location
+            file="src/main/java/com/grok/cloudmusic/ExoEngine.java"
+            line="176"
+            column="18"/>
+    </issue>
+
+    <issue
+        id="UnsafeOptInUsageError"
+        message="This declaration is opt-in and its usage should be marked with `@androidx.media3.common.util.UnstableApi` or `@OptIn(markerClass = androidx.media3.common.util.UnstableApi.class)`"
+        errorLine1="                .build();"
+        errorLine2="                 ~~~~~">
+        <location
+            file="src/main/java/com/grok/cloudmusic/ExoEngine.java"
+            line="177"
+            column="18"/>
+    </issue>
+
+    <issue
+        id="UnsafeOptInUsageError"
+        message="This declaration is opt-in and its usage should be marked with `@androidx.media3.common.util.UnstableApi` or `@OptIn(markerClass = androidx.media3.common.util.UnstableApi.class)`"
+        errorLine1="                .setMediaSourceFactory(new DefaultMediaSourceFactory(dataSource))"
+        errorLine2="                                       ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~">
+        <location
+            file="src/main/java/com/grok/cloudmusic/ExoEngine.java"
+            line="183"
+            column="40"/>
+    </issue>
+
+    <issue
+        id="UnsafeOptInUsageError"
+        message="This declaration is opt-in and its usage should be marked with `@androidx.media3.common.util.UnstableApi` or `@OptIn(markerClass = androidx.media3.common.util.UnstableApi.class)`"
+        errorLine1="                .setLoadControl(loadControl)"
+        errorLine2="                 ~~~~~~~~~~~~~~">
+        <location
+            file="src/main/java/com/grok/cloudmusic/ExoEngine.java"
+            line="184"
+            column="18"/>
+    </issue>
+
+    <issue
+        id="UnsafeOptInUsageError"
+        message="This declaration is opt-in and its usage should be marked with `@androidx.media3.common.util.UnstableApi` or `@OptIn(markerClass = androidx.media3.common.util.UnstableApi.class)`"
+        errorLine1="public final class ParallelHttpDataSource extends BaseDataSource {"
+        errorLine2="                                                  ~~~~~~~~~~~~~~">
+        <location
+            file="src/main/java/com/grok/cloudmusic/ParallelHttpDataSource.java"
+            line="45"
+            column="51"/>
+    </issue>
+
+    <issue
+        id="UnsafeOptInUsageError"
+        message="This declaration is opt-in and its usage should be marked with `@androidx.media3.common.util.UnstableApi` or `@OptIn(markerClass = androidx.media3.common.util.UnstableApi.class)`"
+        errorLine1="        public ParallelHttpDataSource createDataSource() {"
+        errorLine2="                                      ~~~~~~~~~~~~~~~~">
+        <location
+            file="src/main/java/com/grok/cloudmusic/ParallelHttpDataSource.java"
+            line="62"
+            column="39"/>
+    </issue>
+
+    <issue
+        id="UnsafeOptInUsageError"
+        message="This declaration is opt-in and its usage should be marked with `@androidx.media3.common.util.UnstableApi` or `@OptIn(markerClass = androidx.media3.common.util.UnstableApi.class)`"
+        errorLine1="        super(true);"
+        errorLine2="        ~~~~~">
+        <location
+            file="src/main/java/com/grok/cloudmusic/ParallelHttpDataSource.java"
+            line="92"
+            column="9"/>
+    </issue>
+
+    <issue
+        id="UnsafeOptInUsageError"
+        message="This declaration is opt-in and its usage should be marked with `@androidx.media3.common.util.UnstableApi` or `@OptIn(markerClass = androidx.media3.common.util.UnstableApi.class)`"
+        errorLine1="    public Uri getUri() {"
+        errorLine2="               ~~~~~~">
+        <location
+            file="src/main/java/com/grok/cloudmusic/ParallelHttpDataSource.java"
+            line="99"
+            column="16"/>
+    </issue>
+
+    <issue
+        id="UnsafeOptInUsageError"
+        message="This declaration is opt-in and its usage should be marked with `@androidx.media3.common.util.UnstableApi` or `@OptIn(markerClass = androidx.media3.common.util.UnstableApi.class)`"
+        errorLine1="    public long open(DataSpec dataSpec) throws IOException {"
+        errorLine2="                ~~~~">
+        <location
+            file="src/main/java/com/grok/cloudmusic/ParallelHttpDataSource.java"
+            line="104"
+            column="17"/>
+    </issue>
+
+    <issue
+        id="UnsafeOptInUsageError"
+        message="This declaration is opt-in and its usage should be marked with `@androidx.media3.common.util.UnstableApi` or `@OptIn(markerClass = androidx.media3.common.util.UnstableApi.class)`"
+        errorLine1="    public long open(DataSpec dataSpec) throws IOException {"
+        errorLine2="                     ~~~~~~~~">
+        <location
+            file="src/main/java/com/grok/cloudmusic/ParallelHttpDataSource.java"
+            line="104"
+            column="22"/>
+    </issue>
+
+    <issue
+        id="UnsafeOptInUsageError"
+        message="This declaration is opt-in and its usage should be marked with `@androidx.media3.common.util.UnstableApi` or `@OptIn(markerClass = androidx.media3.common.util.UnstableApi.class)`"
+        errorLine1="        transferInitializing(dataSpec);"
+        errorLine2="        ~~~~~~~~~~~~~~~~~~~~">
+        <location
+            file="src/main/java/com/grok/cloudmusic/ParallelHttpDataSource.java"
+            line="106"
+            column="9"/>
+    </issue>
+
+    <issue
+        id="UnsafeOptInUsageError"
+        message="This declaration is opt-in and its usage should be marked with `@androidx.media3.common.util.UnstableApi` or `@OptIn(markerClass = androidx.media3.common.util.UnstableApi.class)`"
+        errorLine1="        uri = dataSpec.uri;"
+        errorLine2="        ~~~">
+        <location
+            file="src/main/java/com/grok/cloudmusic/ParallelHttpDataSource.java"
+            line="107"
+            column="9"/>
+    </issue>
+
+    <issue
+        id="UnsafeOptInUsageError"
+        message="This declaration is opt-in and its usage should be marked with `@androidx.media3.common.util.UnstableApi` or `@OptIn(markerClass = androidx.media3.common.util.UnstableApi.class)`"
+        errorLine1="        uri = dataSpec.uri;"
+        errorLine2="                       ~~~">
+        <location
+            file="src/main/java/com/grok/cloudmusic/ParallelHttpDataSource.java"
+            line="107"
+            column="24"/>
+    </issue>
+
+    <issue
+        id="UnsafeOptInUsageError"
+        message="This declaration is opt-in and its usage should be marked with `@androidx.media3.common.util.UnstableApi` or `@OptIn(markerClass = androidx.media3.common.util.UnstableApi.class)`"
+        errorLine1="        readPos = dataSpec.position;"
+        errorLine2="        ~~~~~~~">
+        <location
+            file="src/main/java/com/grok/cloudmusic/ParallelHttpDataSource.java"
+            line="109"
+            column="9"/>
+    </issue>
+
+    <issue
+        id="UnsafeOptInUsageError"
+        message="This declaration is opt-in and its usage should be marked with `@androidx.media3.common.util.UnstableApi` or `@OptIn(markerClass = androidx.media3.common.util.UnstableApi.class)`"
+        errorLine1="        readPos = dataSpec.position;"
+        errorLine2="                           ~~~~~~~~">
+        <location
+            file="src/main/java/com/grok/cloudmusic/ParallelHttpDataSource.java"
+            line="109"
+            column="28"/>
+    </issue>
+
+    <issue
+        id="UnsafeOptInUsageError"
+        message="This declaration is opt-in and its usage should be marked with `@androidx.media3.common.util.UnstableApi` or `@OptIn(markerClass = androidx.media3.common.util.UnstableApi.class)`"
+        errorLine1="        limitPos = dataSpec.length == C.LENGTH_UNSET ? Long.MAX_VALUE : readPos + dataSpec.length;"
+        errorLine2="                            ~~~~~~">
+        <location
+            file="src/main/java/com/grok/cloudmusic/ParallelHttpDataSource.java"
+            line="110"
+            column="29"/>
+    </issue>
+
+    <issue
+        id="UnsafeOptInUsageError"
+        message="This declaration is opt-in and its usage should be marked with `@androidx.media3.common.util.UnstableApi` or `@OptIn(markerClass = androidx.media3.common.util.UnstableApi.class)`"
+        errorLine1="        limitPos = dataSpec.length == C.LENGTH_UNSET ? Long.MAX_VALUE : readPos + dataSpec.length;"
+        errorLine2="                                                                                           ~~~~~~">
+        <location
+            file="src/main/java/com/grok/cloudmusic/ParallelHttpDataSource.java"
+            line="110"
+            column="92"/>
+    </issue>
+
+    <issue
+        id="UnsafeOptInUsageError"
+        message="This declaration is opt-in and its usage should be marked with `@androidx.media3.common.util.UnstableApi` or `@OptIn(markerClass = androidx.media3.common.util.UnstableApi.class)`"
+        errorLine1="        transferStarted(dataSpec);"
+        errorLine2="        ~~~~~~~~~~~~~~~">
+        <location
+            file="src/main/java/com/grok/cloudmusic/ParallelHttpDataSource.java"
+            line="128"
+            column="9"/>
+    </issue>
+
+    <issue
+        id="UnsafeOptInUsageError"
+        message="This declaration is opt-in and its usage should be marked with `@androidx.media3.common.util.UnstableApi` or `@OptIn(markerClass = androidx.media3.common.util.UnstableApi.class)`"
+        errorLine1="    public int read(byte[] buffer, int offset, int length) throws IOException {"
+        errorLine2="               ~~~~">
+        <location
+            file="src/main/java/com/grok/cloudmusic/ParallelHttpDataSource.java"
+            line="134"
+            column="16"/>
+    </issue>
+
+    <issue
+        id="UnsafeOptInUsageError"
+        message="This declaration is opt-in and its usage should be marked with `@androidx.media3.common.util.UnstableApi` or `@OptIn(markerClass = androidx.media3.common.util.UnstableApi.class)`"
+        errorLine1="            return C.RESULT_END_OF_INPUT;"
+        errorLine2="                     ~~~~~~~~~~~~~~~~~~~">
+        <location
+            file="src/main/java/com/grok/cloudmusic/ParallelHttpDataSource.java"
+            line="142"
+            column="22"/>
+    </issue>
+
+    <issue
+        id="UnsafeOptInUsageError"
+        message="This declaration is opt-in and its usage should be marked with `@androidx.media3.common.util.UnstableApi` or `@OptIn(markerClass = androidx.media3.common.util.UnstableApi.class)`"
+        errorLine1="            return C.RESULT_END_OF_INPUT;"
+        errorLine2="                     ~~~~~~~~~~~~~~~~~~~">
+        <location
+            file="src/main/java/com/grok/cloudmusic/ParallelHttpDataSource.java"
+            line="146"
+            column="22"/>
+    </issue>
+
+    <issue
+        id="UnsafeOptInUsageError"
+        message="This declaration is opt-in and its usage should be marked with `@androidx.media3.common.util.UnstableApi` or `@OptIn(markerClass = androidx.media3.common.util.UnstableApi.class)`"
+        errorLine1="            return C.RESULT_END_OF_INPUT;"
+        errorLine2="                     ~~~~~~~~~~~~~~~~~~~">
+        <location
+            file="src/main/java/com/grok/cloudmusic/ParallelHttpDataSource.java"
+            line="152"
+            column="22"/>
+    </issue>
+
+    <issue
+        id="UnsafeOptInUsageError"
+        message="This declaration is opt-in and its usage should be marked with `@androidx.media3.common.util.UnstableApi` or `@OptIn(markerClass = androidx.media3.common.util.UnstableApi.class)`"
+        errorLine1="        bytesTransferred(n);"
+        errorLine2="        ~~~~~~~~~~~~~~~~">
+        <location
+            file="src/main/java/com/grok/cloudmusic/ParallelHttpDataSource.java"
+            line="161"
+            column="9"/>
+    </issue>
+
+    <issue
+        id="UnsafeOptInUsageError"
+        message="This declaration is opt-in and its usage should be marked with `@androidx.media3.common.util.UnstableApi` or `@OptIn(markerClass = androidx.media3.common.util.UnstableApi.class)`"
+        errorLine1="    public void close() {"
+        errorLine2="                ~~~~~">
+        <location
+            file="src/main/java/com/grok/cloudmusic/ParallelHttpDataSource.java"
+            line="230"
+            column="17"/>
+    </issue>
+
+    <issue
+        id="UnsafeOptInUsageError"
+        message="This declaration is opt-in and its usage should be marked with `@androidx.media3.common.util.UnstableApi` or `@OptIn(markerClass = androidx.media3.common.util.UnstableApi.class)`"
+        errorLine1="            transferEnded();"
+        errorLine2="            ~~~~~~~~~~~~~">
+        <location
+            file="src/main/java/com/grok/cloudmusic/ParallelHttpDataSource.java"
+            line="252"
+            column="13"/>
+    </issue>
+
+    <issue
+        id="UnsafeOptInUsageError"
+        message="This declaration is opt-in and its usage should be marked with `@androidx.media3.common.util.UnstableApi` or `@OptIn(markerClass = androidx.media3.common.util.UnstableApi.class)`"
+        errorLine1="        return new androidx.media3.common.ForwardingPlayer(exo.player()) {"
+        errorLine2="               ^">
+        <location
+            file="src/main/java/com/grok/cloudmusic/PlayerService.java"
+            line="855"
+            column="16"/>
+    </issue>
+
+    <issue
+        id="UnsafeOptInUsageError"
+        message="This declaration is opt-in and its usage should be marked with `@androidx.media3.common.util.UnstableApi` or `@OptIn(markerClass = androidx.media3.common.util.UnstableApi.class)`"
+        errorLine1="        return new androidx.media3.common.ForwardingPlayer(exo.player()) {"
+        errorLine2="                   ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~">
+        <location
+            file="src/main/java/com/grok/cloudmusic/PlayerService.java"
+            line="855"
+            column="20"/>
+    </issue>
+
+    <issue
+        id="UnsafeOptInUsageError"
+        message="This declaration is opt-in and its usage should be marked with `@androidx.media3.common.util.UnstableApi` or `@OptIn(markerClass = androidx.media3.common.util.UnstableApi.class)`"
+        errorLine1="            public androidx.media3.common.Player.Commands getAvailableCommands() {"
+        errorLine2="                                                          ~~~~~~~~~~~~~~~~~~~~">
+        <location
+            file="src/main/java/com/grok/cloudmusic/PlayerService.java"
+            line="857"
+            column="59"/>
+    </issue>
+
+    <issue
+        id="UnsafeOptInUsageError"
+        message="This declaration is opt-in and its usage should be marked with `@androidx.media3.common.util.UnstableApi` or `@OptIn(markerClass = androidx.media3.common.util.UnstableApi.class)`"
+        errorLine1="                return super.getAvailableCommands().buildUpon()"
+        errorLine2="                             ~~~~~~~~~~~~~~~~~~~~">
+        <location
+            file="src/main/java/com/grok/cloudmusic/PlayerService.java"
+            line="859"
+            column="30"/>
+    </issue>
+
+    <issue
+        id="UnsafeOptInUsageError"
+        message="This declaration is opt-in and its usage should be marked with `@androidx.media3.common.util.UnstableApi` or `@OptIn(markerClass = androidx.media3.common.util.UnstableApi.class)`"
+        errorLine1="                return super.getAvailableCommands().buildUpon()"
+        errorLine2="                                                    ~~~~~~~~~">
+        <location
+            file="src/main/java/com/grok/cloudmusic/PlayerService.java"
+            line="859"
+            column="53"/>
+    </issue>
+
+    <issue
+        id="UnsafeOptInUsageError"
+        message="This declaration is opt-in and its usage should be marked with `@androidx.media3.common.util.UnstableApi` or `@OptIn(markerClass = androidx.media3.common.util.UnstableApi.class)`"
+        errorLine1="                        .add(androidx.media3.common.Player.COMMAND_SEEK_TO_NEXT)"
+        errorLine2="                         ~~~">
+        <location
+            file="src/main/java/com/grok/cloudmusic/PlayerService.java"
+            line="860"
+            column="26"/>
+    </issue>
+
+    <issue
+        id="UnsafeOptInUsageError"
+        message="This declaration is opt-in and its usage should be marked with `@androidx.media3.common.util.UnstableApi` or `@OptIn(markerClass = androidx.media3.common.util.UnstableApi.class)`"
+        errorLine1="                        .add(androidx.media3.common.Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM)"
+        errorLine2="                         ~~~">
+        <location
+            file="src/main/java/com/grok/cloudmusic/PlayerService.java"
+            line="861"
+            column="26"/>
+    </issue>
+
+    <issue
+        id="UnsafeOptInUsageError"
+        message="This declaration is opt-in and its usage should be marked with `@androidx.media3.common.util.UnstableApi` or `@OptIn(markerClass = androidx.media3.common.util.UnstableApi.class)`"
+        errorLine1="                        .add(androidx.media3.common.Player.COMMAND_SEEK_TO_PREVIOUS)"
+        errorLine2="                         ~~~">
+        <location
+            file="src/main/java/com/grok/cloudmusic/PlayerService.java"
+            line="862"
+            column="26"/>
+    </issue>
+
+    <issue
+        id="UnsafeOptInUsageError"
+        message="This declaration is opt-in and its usage should be marked with `@androidx.media3.common.util.UnstableApi` or `@OptIn(markerClass = androidx.media3.common.util.UnstableApi.class)`"
+        errorLine1="                        .add(androidx.media3.common.Player.COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM)"
+        errorLine2="                         ~~~">
+        <location
+            file="src/main/java/com/grok/cloudmusic/PlayerService.java"
+            line="863"
+            column="26"/>
+    </issue>
+
+    <issue
+        id="UnsafeOptInUsageError"
+        message="This declaration is opt-in and its usage should be marked with `@androidx.media3.common.util.UnstableApi` or `@OptIn(markerClass = androidx.media3.common.util.UnstableApi.class)`"
+        errorLine1="                        .build();"
+        errorLine2="                         ~~~~~">
+        <location
+            file="src/main/java/com/grok/cloudmusic/PlayerService.java"
+            line="864"
+            column="26"/>
+    </issue>
+
+    <issue
+        id="UnsafeOptInUsageError"
+        message="This declaration is opt-in and its usage should be marked with `@androidx.media3.common.util.UnstableApi` or `@OptIn(markerClass = androidx.media3.common.util.UnstableApi.class)`"
+        errorLine1="            public boolean isCommandAvailable(int command) {"
+        errorLine2="                           ~~~~~~~~~~~~~~~~~~">
+        <location
+            file="src/main/java/com/grok/cloudmusic/PlayerService.java"
+            line="868"
+            column="28"/>
+    </issue>
+
+    <issue
+        id="UnsafeOptInUsageError"
+        message="This declaration is opt-in and its usage should be marked with `@androidx.media3.common.util.UnstableApi` or `@OptIn(markerClass = androidx.media3.common.util.UnstableApi.class)`"
+        errorLine1="                return super.isCommandAvailable(command);"
+        errorLine2="                             ~~~~~~~~~~~~~~~~~~">
+        <location
+            file="src/main/java/com/grok/cloudmusic/PlayerService.java"
+            line="875"
+            column="30"/>
+    </issue>
+
+    <issue
+        id="UnsafeOptInUsageError"
+        message="This declaration is opt-in and its usage should be marked with `@androidx.media3.common.util.UnstableApi` or `@OptIn(markerClass = androidx.media3.common.util.UnstableApi.class)`"
+        errorLine1="            public boolean hasNextMediaItem() {"
+        errorLine2="                           ~~~~~~~~~~~~~~~~">
+        <location
+            file="src/main/java/com/grok/cloudmusic/PlayerService.java"
+            line="879"
+            column="28"/>
+    </issue>
+
+    <issue
+        id="UnsafeOptInUsageError"
+        message="This declaration is opt-in and its usage should be marked with `@androidx.media3.common.util.UnstableApi` or `@OptIn(markerClass = androidx.media3.common.util.UnstableApi.class)`"
+        errorLine1="            public boolean hasPreviousMediaItem() {"
+        errorLine2="                           ~~~~~~~~~~~~~~~~~~~~">
+        <location
+            file="src/main/java/com/grok/cloudmusic/PlayerService.java"
+            line="884"
+            column="28"/>
+    </issue>
+
+    <issue
+        id="UnsafeOptInUsageError"
+        message="This declaration is opt-in and its usage should be marked with `@androidx.media3.common.util.UnstableApi` or `@OptIn(markerClass = androidx.media3.common.util.UnstableApi.class)`"
+        errorLine1="            public void seekToNext() {"
+        errorLine2="                        ~~~~~~~~~~">
+        <location
+            file="src/main/java/com/grok/cloudmusic/PlayerService.java"
+            line="889"
+            column="25"/>
+    </issue>
+
+    <issue
+        id="UnsafeOptInUsageError"
+        message="This declaration is opt-in and its usage should be marked with `@androidx.media3.common.util.UnstableApi` or `@OptIn(markerClass = androidx.media3.common.util.UnstableApi.class)`"
+        errorLine1="            public void seekToNextMediaItem() {"
+        errorLine2="                        ~~~~~~~~~~~~~~~~~~~">
+        <location
+            file="src/main/java/com/grok/cloudmusic/PlayerService.java"
+            line="894"
+            column="25"/>
+    </issue>
+
+    <issue
+        id="UnsafeOptInUsageError"
+        message="This declaration is opt-in and its usage should be marked with `@androidx.media3.common.util.UnstableApi` or `@OptIn(markerClass = androidx.media3.common.util.UnstableApi.class)`"
+        errorLine1="            public void seekToPrevious() {"
+        errorLine2="                        ~~~~~~~~~~~~~~">
+        <location
+            file="src/main/java/com/grok/cloudmusic/PlayerService.java"
+            line="899"
+            column="25"/>
+    </issue>
+
+    <issue
+        id="UnsafeOptInUsageError"
+        message="This declaration is opt-in and its usage should be marked with `@androidx.media3.common.util.UnstableApi` or `@OptIn(markerClass = androidx.media3.common.util.UnstableApi.class)`"
+        errorLine1="            public void seekToPreviousMediaItem() {"
+        errorLine2="                        ~~~~~~~~~~~~~~~~~~~~~~~">
+        <location
+            file="src/main/java/com/grok/cloudmusic/PlayerService.java"
+            line="904"
+            column="25"/>
+    </issue>
+
+    <issue
+        id="UnsafeOptInUsageError"
+        message="This declaration is opt-in and its usage should be marked with `@androidx.media3.common.util.UnstableApi` or `@OptIn(markerClass = androidx.media3.common.util.UnstableApi.class)`"
+        errorLine1="                token = mediaSession.getPlatformToken();"
+        errorLine2="                ~~~~~">
+        <location
+            file="src/main/java/com/grok/cloudmusic/PlayerService.java"
+            line="1889"
+            column="17"/>
+    </issue>
+
+    <issue
+        id="UnsafeOptInUsageError"
+        message="This declaration is opt-in and its usage should be marked with `@androidx.media3.common.util.UnstableApi` or `@OptIn(markerClass = androidx.media3.common.util.UnstableApi.class)`"
+        errorLine1="                token = mediaSession.getPlatformToken();"
+        errorLine2="                                     ~~~~~~~~~~~~~~~~">
+        <location
+            file="src/main/java/com/grok/cloudmusic/PlayerService.java"
+            line="1889"
+            column="38"/>
+    </issue>
+
+    <issue
+        id="GetInstance"
+        message="ECB encryption mode should not be used"
+        errorLine1="            Cipher aes = Cipher.getInstance(&quot;AES/ECB/PKCS5Padding&quot;);"
+        errorLine2="                                            ~~~~~~~~~~~~~~~~~~~~~~">
+        <location
+            file="src/main/java/com/grok/cloudmusic/FavoritesSync.java"
+            line="1427"
+            column="45"/>
+    </issue>
+
+    <issue
+        id="SetJavaScriptEnabled"
+        message="Using `setJavaScriptEnabled` can introduce XSS vulnerabilities into your application, review carefully"
+        errorLine1="            st.setJavaScriptEnabled(true);"
+        errorLine2="            ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~">
+        <location
+            file="src/main/java/com/grok/cloudmusic/GdSigner.java"
+            line="55"
+            column="13"/>
+    </issue>
+
+    <issue
+        id="SetJavaScriptEnabled"
+        message="Using `setJavaScriptEnabled` can introduce XSS vulnerabilities into your application, review carefully"
+        errorLine1="        settings.setJavaScriptEnabled(true);"
+        errorLine2="        ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~">
+        <location
+            file="src/main/java/com/grok/cloudmusic/LoginActivity.java"
+            line="189"
+            column="9"/>
+    </issue>
+
+    <issue
+        id="SetJavaScriptEnabled"
+        message="Using `setJavaScriptEnabled` can introduce XSS vulnerabilities into your application, review carefully"
+        errorLine1="            st.setJavaScriptEnabled(true);"
+        errorLine2="            ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~">
+        <location
+            file="src/main/java/com/grok/cloudmusic/LxRuntime.java"
+            line="110"
+            column="13"/>
+    </issue>
+
+    <issue
+        id="SetJavaScriptEnabled"
+        message="Using `setJavaScriptEnabled` can introduce XSS vulnerabilities into your application, review carefully"
+        errorLine1="        settings.setJavaScriptEnabled(true);"
+        errorLine2="        ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~">
+        <location
+            file="src/main/java/com/grok/cloudmusic/MainActivity.java"
+            line="1024"
+            column="9"/>
+    </issue>
+
+    <issue
+        id="SetJavaScriptEnabled"
+        message="Using `setJavaScriptEnabled` can introduce XSS vulnerabilities into your application, review carefully"
+        errorLine1="        settings.setJavaScriptEnabled(true);"
+        errorLine2="        ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~">
+        <location
+            file="src/main/java/com/grok/cloudmusic/MainActivity.java"
+            line="1286"
+            column="9"/>
+    </issue>
+
+    <issue
+        id="SetJavaScriptEnabled"
+        message="Using `setJavaScriptEnabled` can introduce XSS vulnerabilities into your application, review carefully"
+        errorLine1="        st.setJavaScriptEnabled(true);"
+        errorLine2="        ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~">
+        <location
+            file="src/main/java/com/grok/cloudmusic/McloudActivity.java"
+            line="305"
+            column="9"/>
+    </issue>
+
+    <issue
+        id="DataExtractionRules"
+        message="The attribute `android:allowBackup` is deprecated from Android 12 and higher and may be removed in future versions. Consider adding the attribute `android:dataExtractionRules` specifying an `@xml` resource which configures cloud backups and device transfers on Android 12 and higher."
+        errorLine1="        android:allowBackup=&quot;false&quot;"
+        errorLine2="                             ~~~~~">
+        <location
+            file="src/main/AndroidManifest.xml"
+            line="16"
+            column="30"/>
+    </issue>
+
+    <issue
+        id="DrawAllocation"
+        message="Avoid object allocations during draw/layout operations (preallocate and reuse instead)"
+        errorLine1="            placeholderPaint.setShader(new LinearGradient(cx - discR, cy - discR, cx + discR, cy + discR,"
+        errorLine2="                                       ^">
+        <location
+            file="src/main/java/com/grok/cloudmusic/DiscView.java"
+            line="131"
+            column="40"/>
+    </issue>
+
+    <issue
+        id="DrawAllocation"
+        message="Avoid object allocations during draw/layout operations (preallocate and reuse instead)"
+        errorLine1="            cachedShader = new LinearGradient("
+        errorLine2="                           ^">
+        <location
+            file="src/main/java/com/grok/cloudmusic/KaraokeText.java"
+            line="177"
+            column="28"/>
+    </issue>
+
+    <issue
+        id="DrawAllocation"
+        message="Avoid object allocations during draw/layout operations (preallocate and reuse instead)"
+        errorLine1="                    new int[]{lit, lit, DIM, DIM},"
+        errorLine2="                    ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~">
+        <location
+            file="src/main/java/com/grok/cloudmusic/KaraokeText.java"
+            line="179"
+            column="21"/>
+    </issue>
+
+    <issue
+        id="DrawAllocation"
+        message="Avoid object allocations during draw/layout operations (preallocate and reuse instead)"
+        errorLine1="                    new float[]{0f, split, split, 1f},"
+        errorLine2="                    ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~">
+        <location
+            file="src/main/java/com/grok/cloudmusic/KaraokeText.java"
+            line="180"
+            column="21"/>
+    </issue>
+
+    <issue
+        id="DrawAllocation"
+        message="Avoid object allocations during draw/layout operations (preallocate and reuse instead)"
+        errorLine1="            Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);"
+        errorLine2="                          ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~">
+        <location
+            file="src/main/java/com/grok/cloudmusic/MainActivity.java"
+            line="4717"
+            column="27"/>
+    </issue>
+
+    <issue
+        id="WakelockTimeout"
+        message="Provide a timeout when requesting a wakelock with `PowerManager.Wakelock.acquire(long timeout)`. This will ensure the OS will cleanup any wakelocks that last longer than you intend, and will save your user&apos;s battery."
+        errorLine1="                transitionWakeLock.acquire();"
+        errorLine2="                ~~~~~~~~~~~~~~~~~~~~~~~~~~~~">
+        <location
+            file="src/main/java/com/grok/cloudmusic/PlayerService.java"
+            line="1648"
+            column="17"/>
+    </issue>
+
+    <issue
+        id="StaticFieldLeak"
+        message="Do not place Android context classes in static fields; this is a memory leak"
+        errorLine1="    private static Context pendingContext;"
+        errorLine2="            ~~~~~~">
+        <location
+            file="src/main/java/com/grok/cloudmusic/FavoritesSync.java"
+            line="83"
+            column="13"/>
+    </issue>
+
+    <issue
+        id="StaticFieldLeak"
+        message="Do not place Android context classes in static fields; this is a memory leak"
+        errorLine1="    private static WebView web;"
+        errorLine2="            ~~~~~~">
+        <location
+            file="src/main/java/com/grok/cloudmusic/GdSigner.java"
+            line="31"
+            column="13"/>
+    </issue>
+
+    <issue
+        id="StaticFieldLeak"
+        message="Do not place Android context classes in static fields; this is a memory leak"
+        errorLine1="    private static WebView web;"
+        errorLine2="            ~~~~~~">
+        <location
+            file="src/main/java/com/grok/cloudmusic/LxRuntime.java"
+            line="69"
+            column="13"/>
+    </issue>
+
+    <issue
+        id="UnusedResources"
+        message="The resource `R.drawable.ic_trash` appears to be unused"
+        errorLine1="&lt;vector xmlns:android=&quot;http://schemas.android.com/apk/res/android&quot;"
+        errorLine2="^">
+        <location
+            file="src/main/res/drawable/ic_trash.xml"
+            line="3"
+            column="1"/>
+    </issue>
+
+    <issue
+        id="UnusedResources"
+        message="The resource `R.string.app_name` appears to be unused"
+        errorLine1="    &lt;string name=&quot;app_name&quot;>云盘音乐&lt;/string>"
+        errorLine2="            ~~~~~~~~~~~~~~~">
+        <location
+            file="src/main/res/values/strings.xml"
+            line="4"
+            column="13"/>
+    </issue>
+
+    <issue
+        id="UnusedResources"
+        message="The resource `R.string.app_author` appears to be unused"
+        errorLine1="    &lt;string name=&quot;app_author&quot;>栖叶&lt;/string>"
+        errorLine2="            ~~~~~~~~~~~~~~~~~">
+        <location
+            file="src/main/res/values/strings.xml"
+            line="5"
+            column="13"/>
+    </issue>
+
+    <issue
+        id="UnusedResources"
+        message="The resource `R.string.app_copyright` appears to be unused"
+        errorLine1="    &lt;string name=&quot;app_copyright&quot;>© 2026 栖叶&lt;/string>"
+        errorLine2="            ~~~~~~~~~~~~~~~~~~~~">
+        <location
+            file="src/main/res/values/strings.xml"
+            line="6"
+            column="13"/>
+    </issue>
+
+    <issue
+        id="ViewConstructor"
+        message="Custom view `SweepLineView` is missing constructor used by tools: `(Context)` or `(Context,AttributeSet)` or `(Context,AttributeSet,int)`"
+        errorLine1="public class SweepLineView extends View {"
+        errorLine2="             ~~~~~~~~~~~~~">
+        <location
+            file="src/main/java/com/grok/cloudmusic/SweepLineView.java"
+            line="21"
+            column="14"/>
+    </issue>
+
+    <issue
+        id="ClickableViewAccessibility"
+        message="`onTouch` lambda should call `View#performClick` when a click is detected"
+        errorLine1="        view.setOnTouchListener((v, event) -> {"
+        errorLine2="                                ^">
+        <location
+            file="src/main/java/com/grok/cloudmusic/FloatLyricService.java"
+            line="172"
+            column="33"/>
+    </issue>
+
+    <issue
+        id="ClickableViewAccessibility"
+        message="`onTouch` should call `View#performClick` when a click is detected"
+        errorLine1="            public boolean onTouch(View v, android.view.MotionEvent event) {"
+        errorLine2="                           ~~~~~~~">
+        <location
+            file="src/main/java/com/grok/cloudmusic/MainActivity.java"
+            line="912"
+            column="28"/>
+    </issue>
+
+    <issue
+        id="ClickableViewAccessibility"
+        message="Custom view `ScrollRail` overrides `onTouchEvent` but not `performClick`"
+        errorLine1="        public boolean onTouchEvent(MotionEvent event) {"
+        errorLine2="                       ~~~~~~~~~~~~">
+        <location
+            file="src/main/java/com/grok/cloudmusic/MainActivity.java"
+            line="4724"
+            column="24"/>
+    </issue>
+
+    <issue
+        id="ClickableViewAccessibility"
+        message="Custom view `PagerTouchBar` overrides `onTouchEvent` but not `performClick`"
+        errorLine1="    public boolean onTouchEvent(MotionEvent ev) {"
+        errorLine2="                   ~~~~~~~~~~~~">
+        <location
+            file="src/main/java/com/grok/cloudmusic/PagerTouchBar.java"
+            line="63"
+            column="20"/>
+    </issue>
+
+    <issue
+        id="ClickableViewAccessibility"
+        message="Custom view ``LinearLayout`` has `setOnTouchListener` called on it but does not override `performClick`"
+        errorLine1="        root.setOnTouchListener(new View.OnTouchListener() {"
+        errorLine2="        ^">
+        <location
+            file="src/main/java/com/grok/cloudmusic/PlayerActivity.java"
+            line="464"
+            column="9"/>
+    </issue>
+
+    <issue
+        id="ClickableViewAccessibility"
+        message="`onTouch` should call `View#performClick` when a click is detected"
+        errorLine1="            public boolean onTouch(View v, android.view.MotionEvent e) {"
+        errorLine2="                           ~~~~~~~">
+        <location
+            file="src/main/java/com/grok/cloudmusic/PlayerActivity.java"
+            line="467"
+            column="28"/>
+    </issue>
+
+    <issue
+        id="ClickableViewAccessibility"
+        message="Custom view ``LinearLayout`` has `setOnTouchListener` called on it but does not override `performClick`"
+        errorLine1="        upperTapGuard.setOnTouchListener(new View.OnTouchListener() {"
+        errorLine2="        ^">
+        <location
+            file="src/main/java/com/grok/cloudmusic/PlayerActivity.java"
+            line="577"
+            column="9"/>
+    </issue>
+
+    <issue
+        id="ClickableViewAccessibility"
+        message="`onTouch` should call `View#performClick` when a click is detected"
+        errorLine1="            public boolean onTouch(View v, android.view.MotionEvent e) {"
+        errorLine2="                           ~~~~~~~">
+        <location
+            file="src/main/java/com/grok/cloudmusic/PlayerActivity.java"
+            line="581"
+            column="28"/>
+    </issue>
+
+    <issue
+        id="ClickableViewAccessibility"
+        message="`onTouch` should call `View#performClick` when a click is detected"
+        errorLine1="            public boolean onTouch(View v, MotionEvent event) {"
+        errorLine2="                           ~~~~~~~">
+        <location
+            file="src/main/java/com/grok/cloudmusic/PlayerActivity.java"
+            line="1891"
+            column="28"/>
+    </issue>
+
+    <issue
+        id="ClickableViewAccessibility"
+        message="Custom view `SwipeListView` overrides `onTouchEvent` but not `performClick`"
+        errorLine1="    public boolean onTouchEvent(MotionEvent ev) {"
+        errorLine2="                   ~~~~~~~~~~~~">
+        <location
+            file="src/main/java/com/grok/cloudmusic/SwipeListView.java"
+            line="104"
+            column="20"/>
+    </issue>
+
+    <issue
+        id="SetTextI18n"
+        message="Do not concatenate text displayed with `setText`. Use resource string with placeholders."
+        errorLine1="            subView.setText(artistOf(record) + &quot; · &quot; + SongAdapter.formatSize(record.size));"
+        errorLine2="                            ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~">
+        <location
+            file="src/main/java/com/grok/cloudmusic/DeletedSongsActivity.java"
+            line="124"
+            column="29"/>
+    </issue>
+
+    <issue
+        id="SetTextI18n"
+        message="Do not concatenate text displayed with `setText`. Use resource string with placeholders."
+        errorLine1="            subView.setText(artistOf(song) + &quot; · &quot; + SongAdapter.formatSize(song.size));"
+        errorLine2="                            ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~">
+        <location
+            file="src/main/java/com/grok/cloudmusic/DownloadedSongsActivity.java"
+            line="128"
+            column="29"/>
+    </issue>
+
+    <issue
+        id="SetTextI18n"
+        message="Do not concatenate text displayed with `setText`. Use resource string with placeholders."
+        errorLine1="                    pageLabel.setText((index + 1) + &quot;/&quot; + items.size());"
+        errorLine2="                                      ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~">
+        <location
+            file="src/main/java/com/grok/cloudmusic/LyricSearchActivity.java"
+            line="174"
+            column="39"/>
+    </issue>
+
+    <issue
+        id="SetTextI18n"
+        message="Do not concatenate text displayed with `setText`. Use resource string with placeholders."
+        errorLine1="                    pageLabel.setText((index + 1) + &quot;/&quot; + items.size());"
+        errorLine2="                                       ~~~~~~~~~">
+        <location
+            file="src/main/java/com/grok/cloudmusic/LyricSearchActivity.java"
+            line="174"
+            column="40"/>
+    </issue>
+
+    <issue
+        id="SetTextI18n"
+        message="Do not concatenate text displayed with `setText`. Use resource string with placeholders."
+        errorLine1="            head.setText(item.label + &quot;   &quot; + tag);"
+        errorLine2="                         ~~~~~~~~~~~~~~~~~~~~~~~~">
+        <location
+            file="src/main/java/com/grok/cloudmusic/LyricSearchActivity.java"
+            line="272"
+            column="26"/>
+    </issue>
+
+    <issue
+        id="SetTextI18n"
+        message="Do not concatenate text displayed with `setText`. Use resource string with placeholders."
+        errorLine1="            meta.setText(&quot;结尾 &quot; + fmt(item.endMs));"
+        errorLine2="                         ~~~~~~~~~~~~~~~~~~~~~~~">
+        <location
+            file="src/main/java/com/grok/cloudmusic/LyricSearchActivity.java"
+            line="279"
+            column="26"/>
+    </issue>
+
+    <issue
+        id="SetTextI18n"
+        message="Do not concatenate text displayed with `setText`. Use resource string with placeholders."
+        errorLine1="                        statusView.setText((ok ? &quot;已下载：&quot; : &quot;下载失败：&quot;) + displayName(song));"
+        errorLine2="                                           ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~">
+        <location
+            file="src/main/java/com/grok/cloudmusic/MainActivity.java"
+            line="309"
+            column="44"/>
+    </issue>
+
+    <issue
+        id="SetTextI18n"
+        message="Do not concatenate text displayed with `setText`. Use resource string with placeholders."
+        errorLine1="            statusView.setText(&quot;已连接。&quot; + libraryCountLabel());"
+        errorLine2="                               ~~~~~~~~~~~~~~~~~~~~~~~~~~~~">
+        <location
+            file="src/main/java/com/grok/cloudmusic/MainActivity.java"
+            line="1075"
+            column="32"/>
+    </issue>
+
+    <issue
+        id="SetTextI18n"
+        message="String literal in `setText` can not be translated. Use Android resources instead."
+        errorLine1="                    statusView.setText(&quot;没有拿到 CDN 地址&quot;);"
+        errorLine2="                                       ~~~~~~~~~~~~~">
+        <location
+            file="src/main/java/com/grok/cloudmusic/MainActivity.java"
+            line="1329"
+            column="40"/>
+    </issue>
+
+    <issue
+        id="SetTextI18n"
+        message="Do not concatenate text displayed with `setText`. Use resource string with placeholders."
+        errorLine1="                statusView.setText(&quot;播放：&quot; + displayName(pendingSong));"
+        errorLine2="                                   ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~">
+        <location
+            file="src/main/java/com/grok/cloudmusic/MainActivity.java"
+            line="1335"
+            column="36"/>
+    </issue>
+
+    <issue
+        id="SetTextI18n"
+        message="Do not concatenate text displayed with `setText`. Use resource string with placeholders."
+        errorLine1="            statusView.setText(&quot;扫描中：已找到 &quot; + found.size() + &quot; 首 · 已查 &quot; + scanPages + &quot; 页&quot;);"
+        errorLine2="                               ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~">
+        <location
+            file="src/main/java/com/grok/cloudmusic/MainActivity.java"
+            line="1649"
+            column="32"/>
+    </issue>
+
+    <issue
+        id="SetTextI18n"
+        message="Do not concatenate text displayed with `setText`. Use resource string with placeholders."
+        errorLine1="                                statusView.setText(&quot;扫描中（移动云盘）：已找到 &quot; + fa + &quot; 首 · 已查 &quot; + fp + &quot; 页&quot;);"
+        errorLine2="                                                   ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~">
+        <location
+            file="src/main/java/com/grok/cloudmusic/MainActivity.java"
+            line="1758"
+            column="52"/>
+    </issue>
+
+    <issue
+        id="SetTextI18n"
+        message="String literal in `setText` can not be translated. Use Android resources instead."
+        errorLine1="            statusView.setText(&quot;会话失效（InvalidSessionKey），请重新登录&quot;);"
+        errorLine2="                               ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~">
+        <location
+            file="src/main/java/com/grok/cloudmusic/MainActivity.java"
+            line="1870"
+            column="32"/>
+    </issue>
+
+    <issue
+        id="SetTextI18n"
+        message="Do not concatenate text displayed with `setText`. Use resource string with placeholders."
+        errorLine1="        statusView.setText(&quot;扫描完成，共 &quot; + all.size() + &quot; 首&quot;);"
+        errorLine2="                           ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~">
+        <location
+            file="src/main/java/com/grok/cloudmusic/MainActivity.java"
+            line="2039"
+            column="28"/>
+    </issue>
+
+    <issue
+        id="SetTextI18n"
+        message="Do not concatenate text displayed with `setText`. Use resource string with placeholders."
+        errorLine1="            statusView.setText(&quot;已暂停下载：&quot; + displayName(song));"
+        errorLine2="                               ~~~~~~~~~~~~~~~~~~~~~~~~~~~~">
+        <location
+            file="src/main/java/com/grok/cloudmusic/MainActivity.java"
+            line="2070"
+            column="32"/>
+    </issue>
+
+    <issue
+        id="SetTextI18n"
+        message="Do not concatenate text displayed with `setText`. Use resource string with placeholders."
+        errorLine1="        statusView.setText((resuming ? &quot;继续下载：&quot; : &quot;正在下载：&quot;) + displayName(song));"
+        errorLine2="                           ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~">
+        <location
+            file="src/main/java/com/grok/cloudmusic/MainActivity.java"
+            line="2088"
+            column="28"/>
+    </issue>
+
+    <issue
+        id="SetTextI18n"
+        message="Do not concatenate text displayed with `setText`. Use resource string with placeholders."
+        errorLine1="            statusView.setText(&quot;播放：&quot; + displayName(song));"
+        errorLine2="                               ~~~~~~~~~~~~~~~~~~~~~~~~~">
+        <location
+            file="src/main/java/com/grok/cloudmusic/MainActivity.java"
+            line="2213"
+            column="32"/>
+    </issue>
+
+    <issue
+        id="SetTextI18n"
+        message="Do not concatenate text displayed with `setText`. Use resource string with placeholders."
+        errorLine1="            statusView.setText(&quot;播放：&quot; + displayName(song));"
+        errorLine2="                               ~~~~~~~~~~~~~~~~~~~~~~~~~">
+        <location
+            file="src/main/java/com/grok/cloudmusic/MainActivity.java"
+            line="2226"
+            column="32"/>
+    </issue>
+
+    <issue
+        id="SetTextI18n"
+        message="Do not concatenate text displayed with `setText`. Use resource string with placeholders."
+        errorLine1="        statusView.setText(&quot;获取直链：&quot; + song.name);"
+        errorLine2="                           ~~~~~~~~~~~~~~~~~~~">
+        <location
+            file="src/main/java/com/grok/cloudmusic/MainActivity.java"
+            line="2244"
+            column="28"/>
+    </issue>
+
+    <issue
+        id="SetTextI18n"
+        message="Do not concatenate text displayed with `setText`. Use resource string with placeholders."
+        errorLine1="                    statusView.setText(&quot;播放：&quot; + displayName(target));"
+        errorLine2="                                       ~~~~~~~~~~~~~~~~~~~~~~~~~~~">
+        <location
+            file="src/main/java/com/grok/cloudmusic/MainActivity.java"
+            line="2267"
+            column="40"/>
+    </issue>
+
+    <issue
+        id="SetTextI18n"
+        message="Do not concatenate text displayed with `setText`. Use resource string with placeholders."
+        errorLine1="                    statusView.setText(&quot;获取移动云盘播放地址失败：&quot; + (error == null ? &quot;未知错误&quot; : error));"
+        errorLine2="                                       ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~">
+        <location
+            file="src/main/java/com/grok/cloudmusic/MainActivity.java"
+            line="2283"
+            column="40"/>
+    </issue>
+
+    <issue
+        id="SetTextI18n"
+        message="Do not concatenate text displayed with `setText`. Use resource string with placeholders."
+        errorLine1="                            statusView.setText(&quot;播放：&quot; + displayName(song));"
+        errorLine2="                                               ~~~~~~~~~~~~~~~~~~~~~~~~~">
+        <location
+            file="src/main/java/com/grok/cloudmusic/MainActivity.java"
+            line="2345"
+            column="48"/>
+    </issue>
+
+    <issue
+        id="SetTextI18n"
+        message="Do not concatenate text displayed with `setText`. Use resource string with placeholders."
+        errorLine1="                    statusView.setText(&quot;在线试听：&quot; + displayName(song));"
+        errorLine2="                                       ~~~~~~~~~~~~~~~~~~~~~~~~~~~">
+        <location
+            file="src/main/java/com/grok/cloudmusic/MainActivity.java"
+            line="2397"
+            column="40"/>
+    </issue>
+
+    <issue
+        id="SetTextI18n"
+        message="Do not concatenate text displayed with `setText`. Use resource string with placeholders."
+        errorLine1="                    statusView.setText(&quot;在线试听续链失败：&quot; + (fe == null ? &quot;未知错误&quot; : fe));"
+        errorLine2="                                       ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~">
+        <location
+            file="src/main/java/com/grok/cloudmusic/MainActivity.java"
+            line="2401"
+            column="40"/>
+    </issue>
+
+    <issue
+        id="SetTextI18n"
+        message="String literal in `setText` can not be translated. Use Android resources instead."
+        errorLine1="            statusView.setText(&quot;没有 downloadUrl&quot;);"
+        errorLine2="                               ~~~~~~~~~~~~~~~~">
+        <location
+            file="src/main/java/com/grok/cloudmusic/MainActivity.java"
+            line="2489"
+            column="32"/>
+    </issue>
+
+    <issue
+        id="SetTextI18n"
+        message="String literal in `setText` can not be translated. Use Android resources instead."
+        errorLine1="        statusView.setText(&quot;打开直链以截获 CDN…&quot;);"
+        errorLine2="                           ~~~~~~~~~~~~~~">
+        <location
+            file="src/main/java/com/grok/cloudmusic/MainActivity.java"
+            line="2495"
+            column="28"/>
+    </issue>
+
+    <issue
+        id="SetTextI18n"
+        message="Do not concatenate text displayed with `setText`. Use resource string with placeholders."
+        errorLine1="            statusView.setText(&quot;请求失败：&quot; + message);"
+        errorLine2="                               ~~~~~~~~~~~~~~~~~">
+        <location
+            file="src/main/java/com/grok/cloudmusic/MainActivity.java"
+            line="3648"
+            column="32"/>
+    </issue>
+
+    <issue
+        id="SetTextI18n"
+        message="Do not concatenate text displayed with `setText`. Use resource string with placeholders."
+        errorLine1="            barSub.setText(artist + &quot; · &quot; + SongAdapter.formatSize(pendingSong.size));"
+        errorLine2="                           ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~">
+        <location
+            file="src/main/java/com/grok/cloudmusic/MainActivity.java"
+            line="3879"
+            column="28"/>
+    </issue>
+
+    <issue
+        id="SetTextI18n"
+        message="Do not concatenate text displayed with `setText`. Use resource string with placeholders."
+        errorLine1="                    statusView.setText(&quot;上次听到：&quot; + splitName(title)[1] + &quot;  &quot; + (pos / 1000) + &quot;s&quot;);"
+        errorLine2="                                       ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~">
+        <location
+            file="src/main/java/com/grok/cloudmusic/MainActivity.java"
+            line="4331"
+            column="40"/>
+    </issue>
+
+    <issue
+        id="SetTextI18n"
+        message="Do not concatenate text displayed with `setText`. Use resource string with placeholders."
+        errorLine1="                                statusView.setText(&quot;封面补齐 &quot; + got + &quot; 张（已检查 &quot; + at + &quot;/&quot; + total + &quot;）&quot;);"
+        errorLine2="                                                   ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~">
+        <location
+            file="src/main/java/com/grok/cloudmusic/MainActivity.java"
+            line="4765"
+            column="52"/>
+    </issue>
+
+    <issue
+        id="SetTextI18n"
+        message="Do not concatenate text displayed with `setText`. Use resource string with placeholders."
+        errorLine1="                            statusView.setText(libraryCountLabel() + &quot; · 本次新补封面 &quot; + got + &quot; 张&quot;);"
+        errorLine2="                                               ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~">
+        <location
+            file="src/main/java/com/grok/cloudmusic/MainActivity.java"
+            line="4776"
+            column="48"/>
+    </issue>
+
+    <issue
+        id="SetTextI18n"
+        message="Do not concatenate text displayed with `setText`. Use resource string with placeholders."
+        errorLine1="        source.setText(t.sourceLabel + (sd.length() > 0 ? &quot; · &quot; + sd : &quot;&quot;));"
+        errorLine2="                       ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~">
+        <location
+            file="src/main/java/com/grok/cloudmusic/MainActivity.java"
+            line="5440"
+            column="24"/>
+    </issue>
+
+    <issue
+        id="SetTextI18n"
+        message="Do not concatenate text displayed with `setText`. Use resource string with placeholders."
+        errorLine1="            upload.setText((pct == null ? 0 : pct) + &quot;%&quot;);"
+        errorLine2="                           ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~">
+        <location
+            file="src/main/java/com/grok/cloudmusic/MainActivity.java"
+            line="5484"
+            column="28"/>
+    </issue>
+
+    <issue
+        id="SetTextI18n"
+        message="Do not concatenate text displayed with `setText`. Use resource string with placeholders."
+        errorLine1="        sub.setText(artistOf(song) + &quot; · &quot; + SongAdapter.formatSize(song.size) + &quot; · &quot; + kind"
+        errorLine2="                    ^">
+        <location
+            file="src/main/java/com/grok/cloudmusic/MainActivity.java"
+            line="5770"
+            column="21"/>
+    </issue>
+
+    <issue
+        id="SetTextI18n"
+        message="Do not concatenate text displayed with `setText`. Use resource string with placeholders."
+        errorLine1="        statusView.setText(&quot;正在准备试听：&quot; + t.displayName());"
+        errorLine2="                           ~~~~~~~~~~~~~~~~~~~~~~~~~~~">
+        <location
+            file="src/main/java/com/grok/cloudmusic/MainActivity.java"
+            line="6020"
+            column="28"/>
+    </issue>
+
+    <issue
+        id="SetTextI18n"
+        message="Do not concatenate text displayed with `setText`. Use resource string with placeholders."
+        errorLine1="                            statusView.setText(&quot;在线试听：&quot; + t.displayName());"
+        errorLine2="                                               ~~~~~~~~~~~~~~~~~~~~~~~~~">
+        <location
+            file="src/main/java/com/grok/cloudmusic/MainActivity.java"
+            line="6048"
+            column="48"/>
+    </issue>
+
+    <issue
+        id="SetTextI18n"
+        message="Do not concatenate text displayed with `setText`. Use resource string with placeholders."
+        errorLine1="                            statusView.setText(&quot;试听失败：&quot; + msg);"
+        errorLine2="                                               ~~~~~~~~~~~~~">
+        <location
+            file="src/main/java/com/grok/cloudmusic/MainActivity.java"
+            line="6062"
+            column="48"/>
+    </issue>
+
+    <issue
+        id="SetTextI18n"
+        message="Do not concatenate text displayed with `setText`. Use resource string with placeholders."
+        errorLine1="        statusView.setText(libraryCountLabel() + &quot; · 已移除《&quot; + displayName(song) + &quot;》&quot;"
+        errorLine2="                           ^">
+        <location
+            file="src/main/java/com/grok/cloudmusic/MainActivity.java"
+            line="6452"
+            column="28"/>
+    </issue>
+
+    <issue
+        id="SetTextI18n"
+        message="Do not concatenate text displayed with `setText`. Use resource string with placeholders."
+        errorLine1="        body.setText(displayName(target) + &quot;\n&quot; + artistOf(target) + &quot; · &quot;"
+        errorLine2="                     ^">
+        <location
+            file="src/main/java/com/grok/cloudmusic/MainActivity.java"
+            line="6494"
+            column="22"/>
+    </issue>
+
+    <issue
+        id="SetTextI18n"
+        message="Do not concatenate text displayed with `setText`. Use resource string with placeholders."
+        errorLine1="                sub.setText(humanSize(it.size) + &quot; · 点击播放（官方直链）&quot;);"
+        errorLine2="                            ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~">
+        <location
+            file="src/main/java/com/grok/cloudmusic/McloudActivity.java"
+            line="164"
+            column="29"/>
+    </issue>
+
+    <issue
+        id="SetTextI18n"
+        message="String literal in `setText` can not be translated. Use Android resources instead."
+        errorLine1="                if (loginStatus != null) loginStatus.setText(&quot;已拦截非官方/非 HTTPS 跳转。请返回官方登录页继续操作。&quot;);"
+        errorLine2="                                                             ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~">
+        <location
+            file="src/main/java/com/grok/cloudmusic/McloudActivity.java"
+            line="338"
+            column="62"/>
+    </issue>
+
+    <issue
+        id="SetTextI18n"
+        message="String literal in `setText` can not be translated. Use Android resources instead."
+        errorLine1="                loginStatus.setText(&quot;格式不对：应为 Authorization: Basic base64(\&quot;pc:手机号:token\&quot;) 或仅粘贴其中的 base64 部分。&quot;);"
+        errorLine2="                                    ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~">
+        <location
+            file="src/main/java/com/grok/cloudmusic/McloudActivity.java"
+            line="548"
+            column="37"/>
+    </issue>
+
+    <issue
+        id="SetTextI18n"
+        message="Do not concatenate text displayed with `setText`. Use resource string with placeholders."
+        errorLine1="                    loginStatus.setText(&quot;授权暂不可用：&quot; + ferr + &quot;\n请确认官方页面已登录成功；或稍后点「读取授权」重试。&quot;);"
+        errorLine2="                                        ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~">
+        <location
+            file="src/main/java/com/grok/cloudmusic/McloudActivity.java"
+            line="585"
+            column="41"/>
+    </issue>
+
+    <issue
+        id="SetTextI18n"
+        message="Do not concatenate text displayed with `setText`. Use resource string with placeholders."
+        errorLine1="                            statusView.setText(&quot;正在扫描移动云盘… 已看 &quot; + ff + &quot; 个目录 / &quot; + fp + &quot; 页，找到音频 &quot; + fa + &quot; 首&quot;);"
+        errorLine2="                                               ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~">
+        <location
+            file="src/main/java/com/grok/cloudmusic/McloudActivity.java"
+            line="681"
+            column="48"/>
+    </issue>
+
+    <issue
+        id="SetTextI18n"
+        message="Do not concatenate text displayed with `setText`. Use resource string with placeholders."
+        errorLine1="                    loginStatus.setText(&quot;移动云盘登录已失效：&quot; + (ffatal == null ? &quot;&quot; : ffatal) + &quot;\n请重新登录。&quot;);"
+        errorLine2="                                        ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~">
+        <location
+            file="src/main/java/com/grok/cloudmusic/McloudActivity.java"
+            line="712"
+            column="41"/>
+    </issue>
+
+    <issue
+        id="SetTextI18n"
+        message="Do not concatenate text displayed with `setText`. Use resource string with placeholders."
+        errorLine1="                    statusView.setText(&quot;扫描失败：&quot; + ffatal + &quot;\n已保留之前列出的 &quot; + allItems.size() + &quot; 首。&quot;);"
+        errorLine2="                                       ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~">
+        <location
+            file="src/main/java/com/grok/cloudmusic/McloudActivity.java"
+            line="717"
+            column="40"/>
+    </issue>
+
+    <issue
+        id="SetTextI18n"
+        message="Do not concatenate text displayed with `setText`. Use resource string with placeholders."
+        errorLine1="            statusView.setText(&quot;共找到 &quot; + allItems.size() + &quot; 首音频&quot;"
+        errorLine2="                               ^">
+        <location
+            file="src/main/java/com/grok/cloudmusic/McloudActivity.java"
+            line="743"
+            column="32"/>
+    </issue>
+
+    <issue
+        id="SetTextI18n"
+        message="Do not concatenate text displayed with `setText`. Use resource string with placeholders."
+        errorLine1="        statusView.setText(&quot;正在获取播放地址：&quot; + item.name + &quot; …&quot;);"
+        errorLine2="                           ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~">
+        <location
+            file="src/main/java/com/grok/cloudmusic/McloudActivity.java"
+            line="754"
+            column="28"/>
+    </issue>
+
+    <issue
+        id="SetTextI18n"
+        message="Do not concatenate text displayed with `setText`. Use resource string with placeholders."
+        errorLine1="                        statusView.setText(&quot;正在播放：&quot; + item.name + &quot;（播放控制见通知栏/系统媒体面板）&quot;);"
+        errorLine2="                                           ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~">
+        <location
+            file="src/main/java/com/grok/cloudmusic/McloudActivity.java"
+            line="775"
+            column="44"/>
+    </issue>
+
+    <issue
+        id="SetTextI18n"
+        message="Do not concatenate text displayed with `setText`. Use resource string with placeholders."
+        errorLine1="                        statusView.setText(&quot;播放启动失败：&quot; + OnlineSearch.shortMessage(t));"
+        errorLine2="                                           ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~">
+        <location
+            file="src/main/java/com/grok/cloudmusic/McloudActivity.java"
+            line="777"
+            column="44"/>
+    </issue>
+
+    <issue
+        id="SetTextI18n"
+        message="Do not concatenate text displayed with `setText`. Use resource string with placeholders."
+        errorLine1="                    statusView.setText(&quot;获取播放地址失败：&quot; + (fe == null ? &quot;未知错误&quot; : fe));"
+        errorLine2="                                       ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~">
+        <location
+            file="src/main/java/com/grok/cloudmusic/McloudActivity.java"
+            line="781"
+            column="40"/>
+    </issue>
+
+    <issue
+        id="SetTextI18n"
+        message="String literal in `setText` can not be translated. Use Android resources instead."
+        errorLine1="        minus.setText(&quot;歌词 -0.5s&quot;);"
+        errorLine2="                      ~~~~~~~~~~">
+        <location
+            file="src/main/java/com/grok/cloudmusic/PlayerActivity.java"
+            line="515"
+            column="23"/>
+    </issue>
+
+    <issue
+        id="SetTextI18n"
+        message="String literal in `setText` can not be translated. Use Android resources instead."
+        errorLine1="        plus.setText(&quot;歌词 +0.5s&quot;);"
+        errorLine2="                     ~~~~~~~~~~">
+        <location
+            file="src/main/java/com/grok/cloudmusic/PlayerActivity.java"
+            line="524"
+            column="22"/>
+    </issue>
+
+    <issue
+        id="SetTextI18n"
+        message="String literal in `setText` can not be translated. Use Android resources instead."
+        errorLine1="        organizeHint.setText(&quot;去掉 [mqms2]、(1) 等后缀，末尾上传时间戳 _YYYYMMDD_HHMMSS / _YYYYMMDD（仅合法日期时间）及纯数字歌名末尾 _N 重复序号，纠正歌名/歌手顺序，屏蔽非音乐。同名统一按基础歌名（忽略 Live/现场版/括号版本说明和歌手写法）；同名且体积差 &lt;0.5MB 的重复版本自动合并（保留最大；组内有已收藏版本时按下面规则保留收藏）；不同大小的同名版本由下面「合并同名歌曲」决定。关掉后按原始文件名显示，不整理/过滤/自动合并；下面「合并同名歌曲」仍独立生效。&quot;);"
+        errorLine2="                             ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~">
+        <location
+            file="src/main/java/com/grok/cloudmusic/SettingsActivity.java"
+            line="145"
+            column="30"/>
+    </issue>
+
+    <issue
+        id="SetTextI18n"
+        message="String literal in `setText` can not be translated. Use Android resources instead."
+        errorLine1="        sameNameHint.setText(&quot;打开：同名歌曲不论大小都合并；关闭：不同大小的同名版本分别保留（自动整理仍会把 &lt;0.5MB 的同名版本自动合并）。合并时如果组内有已加入「我喜欢的」的版本，最终保留收藏的那个（多个收藏版本取最大的收藏版本）；取消收藏后恢复保留最大，从曲库删除照常。&quot;);"
+        errorLine2="                             ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~">
+        <location
+            file="src/main/java/com/grok/cloudmusic/SettingsActivity.java"
+            line="168"
+            column="30"/>
+    </issue>
+
+    <issue
+        id="SetTextI18n"
+        message="Do not concatenate text displayed with `setText`. Use resource string with placeholders."
+        errorLine1="        preloadHint.setText(&quot;播放时后台把当前歌曲缓存到本地；随机播放时会提前把洗牌队列里的下一首也取好直链并缓存，当前歌放完直接播缓存好的下一首，切歌更顺。歌曲缓存上限 &quot; + AudioCache.limitMb(this)"
+        errorLine2="                            ^">
+        <location
+            file="src/main/java/com/grok/cloudmusic/SettingsActivity.java"
+            line="259"
+            column="29"/>
+    </issue>
+
+    <issue
+        id="SetTextI18n"
+        message="String literal in `setText` can not be translated. Use Android resources instead."
+        errorLine1="                + &quot;MB（默认 150MB，可点下面按钮自定义 10–4096MB，确定后自动重启生效），按 files/audio 目录的实际占用（含当前播放与 .part 残片）自动淘汰最旧的；手动下载的歌曲单独存放在下载缓存里（files/download），不参与滚动淘汰。关掉后不再新增自动缓存/预下载（已有的缓存和手动下载仍可直接播放；下一首直链仍会提前解析好，以免息屏切歌卡住）。&quot;);"
+        errorLine2="                  ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~">
+        <location
+            file="src/main/java/com/grok/cloudmusic/SettingsActivity.java"
+            line="260"
+            column="19"/>
+    </issue>
+
+    <issue
+        id="SetTextI18n"
+        message="String literal in `setText` can not be translated. Use Android resources instead."
+        errorLine1="        verboseHint.setText(&quot;记录每一页扫描的耗时、新增歌曲数、列表刷新开销（超过 25ms 会标 SLOW）。排查扫描卡顿时打开它；日志过大可在下面单独清理。&quot;);"
+        errorLine2="                            ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~">
+        <location
+            file="src/main/java/com/grok/cloudmusic/SettingsActivity.java"
+            line="310"
+            column="29"/>
+    </issue>
+
+    <issue
+        id="SetTextI18n"
+        message="String literal in `setText` can not be translated. Use Android resources instead."
+        errorLine1="        engineHint.setText(&quot;改用 Media3 / ExoPlayer 播放：缓冲和断流重连更准一些。默认关闭，切换后下一次起播生效（正在放的这首不会中途换引擎）。如果出现起播卡住、没声音、切歌不顺畅，关掉这里回到旧引擎即可。&quot;);"
+        errorLine2="                           ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~">
+        <location
+            file="src/main/java/com/grok/cloudmusic/SettingsActivity.java"
+            line="335"
+            column="28"/>
+    </issue>
+
+    <issue
+        id="SetTextI18n"
+        message="Do not concatenate text displayed with `setText`. Use resource string with placeholders."
+        errorLine1="        onlineHint.setText(&quot;打开后主页出现第三个「在线」标签，输入歌名/歌手后按键盘的搜索/回车键。&quot;"
+        errorLine2="                           ^">
+        <location
+            file="src/main/java/com/grok/cloudmusic/SettingsActivity.java"
+            line="358"
+            column="28"/>
+    </issue>
+
+    <issue
+        id="SetTextI18n"
+        message="String literal in `setText` can not be translated. Use Android resources instead."
+        errorLine1="                + &quot;在线源是用户可配置的“连接”：可以自行添加、编辑、停用、删除连接；类型支持 GD / flac 兼容接口与 LX Music 自定义音源脚本（.js 地址）。&quot;"
+        errorLine2="                  ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~">
+        <location
+            file="src/main/java/com/grok/cloudmusic/SettingsActivity.java"
+            line="359"
+            column="19"/>
+    </issue>
+
+    <issue
+        id="SetTextI18n"
+        message="String literal in `setText` can not be translated. Use Android resources instead."
+        errorLine1="                + &quot;第三方来源的版权/授权请自行确认；GD音乐台公开 API 有频率限制并要求注明出处（GD音乐台 music.gdstudio.org）。&quot;);"
+        errorLine2="                  ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~">
+        <location
+            file="src/main/java/com/grok/cloudmusic/SettingsActivity.java"
+            line="361"
+            column="19"/>
+    </issue>
+
+    <issue
+        id="SetTextI18n"
+        message="Do not concatenate text displayed with `setText`. Use resource string with placeholders."
+        errorLine1="        organizeCloudHint.setText(&quot;整理：只把本机 library.json 里的歌曲同盘 MOVE 到根目录 /云盘音乐；&quot;"
+        errorLine2="                                  ^">
+        <location
+            file="src/main/java/com/grok/cloudmusic/SettingsActivity.java"
+            line="387"
+            column="35"/>
+    </issue>
+
+    <issue
+        id="SetTextI18n"
+        message="String literal in `setText` can not be translated. Use Android resources instead."
+        errorLine1="        organizeCloudHint.setText(&quot;整理：只把本机 library.json 里的歌曲同盘 MOVE 到根目录 /云盘音乐；&quot;"
+        errorLine2="                                  ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~">
+        <location
+            file="src/main/java/com/grok/cloudmusic/SettingsActivity.java"
+            line="387"
+            column="35"/>
+    </issue>
+
+    <issue
+        id="SetTextI18n"
+        message="String literal in `setText` can not be translated. Use Android resources instead."
+        errorLine1="        organizeReminder.setText(&quot;打开 App 时提醒整理云盘&quot;);"
+        errorLine2="                                 ~~~~~~~~~~~~~~~~">
+        <location
+            file="src/main/java/com/grok/cloudmusic/SettingsActivity.java"
+            line="398"
+            column="34"/>
+    </issue>
+
+    <issue
+        id="SetTextI18n"
+        message="Do not concatenate text displayed with `setText`. Use resource string with placeholders."
+        errorLine1="        organizeReminderHint.setText(&quot;开启时：升级到第二版后首次打开，或重新打开这个开关后，会弹一次整理说明（说明利弊，可点「暂不整理」）；&quot;"
+        errorLine2="                                     ^">
+        <location
+            file="src/main/java/com/grok/cloudmusic/SettingsActivity.java"
+            line="417"
+            column="38"/>
+    </issue>
+
+    <issue
+        id="SetTextI18n"
+        message="Do not concatenate text displayed with `setText`. Use resource string with placeholders."
+        errorLine1="        exportHint.setText(&quot;保存到 手机存储/Download/云盘音乐日志/（文件管理器里通常显示为“下载/云盘音乐日志”）。&quot;"
+        errorLine2="                           ^">
+        <location
+            file="src/main/java/com/grok/cloudmusic/SettingsActivity.java"
+            line="479"
+            column="28"/>
+    </issue>
+
+    <issue
+        id="SetTextI18n"
+        message="String literal in `setText` can not be translated. Use Android resources instead."
+        errorLine1="        exportHint.setText(&quot;保存到 手机存储/Download/云盘音乐日志/（文件管理器里通常显示为“下载/云盘音乐日志”）。&quot;"
+        errorLine2="                           ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~">
+        <location
+            file="src/main/java/com/grok/cloudmusic/SettingsActivity.java"
+            line="479"
+            column="28"/>
+    </issue>
+
+    <issue
+        id="SetTextI18n"
+        message="String literal in `setText` can not be translated. Use Android resources instead."
+        errorLine1="                + &quot;导出后会弹窗显示完整路径，可直接分享到微信 / QQ / 邮箱；日志最多保留 4MB（当前 2MB + 上一份 2MB 滚动）。&quot;"
+        errorLine2="                  ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~">
+        <location
+            file="src/main/java/com/grok/cloudmusic/SettingsActivity.java"
+            line="480"
+            column="19"/>
+    </issue>
+
+    <issue
+        id="SetTextI18n"
+        message="String literal in `setText` can not be translated. Use Android resources instead."
+        errorLine1="                + &quot;日志里会附上机型、系统版本、App 版本和播放引擎，不包含账号密码或 Cookie。&quot;);"
+        errorLine2="                  ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~">
+        <location
+            file="src/main/java/com/grok/cloudmusic/SettingsActivity.java"
+            line="481"
+            column="19"/>
+    </issue>
+
+    <issue
+        id="SetTextI18n"
+        message="Do not concatenate text displayed with `setText`. Use resource string with placeholders."
+        errorLine1="        syncHint.setText(&quot;收藏、自定义歌词、歌词时间偏移、已从曲库删除的歌曲（含恢复记录）都在云盘根目录的同一份共享名单里（手机/电脑共用，云盘只保留最新一份，旧文件自动删除）：&quot;"
+        errorLine2="                         ^">
+        <location
+            file="src/main/java/com/grok/cloudmusic/SettingsActivity.java"
+            line="493"
+            column="26"/>
+    </issue>
+
+    <issue
+        id="SetTextI18n"
+        message="String literal in `setText` can not be translated. Use Android resources instead."
+        errorLine1="                + &quot;。收藏、取消收藏、改歌词、调歌词时间、从曲库删除或恢复歌曲都会自动实时同步，完成后提示成功/失败；只有自动同步失败或想强制核对/拉取时，才需要点这里手动同步。名单按歌曲文件名/ID 匹配，换设备或重装 App 后登录同一个天翼云盘账号会自动恢复，可在电脑端天翼云盘根目录查看。&quot;);"
+        errorLine2="                  ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~">
+        <location
+            file="src/main/java/com/grok/cloudmusic/SettingsActivity.java"
+            line="495"
+            column="19"/>
+    </issue>
+
+    <issue
+        id="SetTextI18n"
+        message="String literal in `setText` can not be translated. Use Android resources instead."
+        errorLine1="        syncToastHint.setText(&quot;默认开启：收藏/取消收藏、改歌词、调歌词时间、从曲库删除/恢复歌曲的自动同步成功或失败时，显示 Toast 提示；关闭后不再弹这些提示（自动同步仍正常运行）。手动点“立即同步”仍会弹窗显示结果。&quot;);"
+        errorLine2="                              ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~">
+        <location
+            file="src/main/java/com/grok/cloudmusic/SettingsActivity.java"
+            line="517"
+            column="31"/>
+    </issue>
+
+    <issue
+        id="SetTextI18n"
+        message="Do not concatenate text displayed with `setText`. Use resource string with placeholders."
+        errorLine1="        stats.setText(&quot;网页缓存（WebView）&quot; + CacheClean.human(web)"
+        errorLine2="                      ^">
+        <location
+            file="src/main/java/com/grok/cloudmusic/SettingsActivity.java"
+            line="701"
+            column="23"/>
+    </issue>
+
+    <issue
+        id="SetTextI18n"
+        message="String literal in `setText` can not be translated. Use Android resources instead."
+        errorLine1="        stats.setText(&quot;网页缓存（WebView）&quot; + CacheClean.human(web)"
+        errorLine2="                      ~~~~~~~~~~~~~~~">
+        <location
+            file="src/main/java/com/grok/cloudmusic/SettingsActivity.java"
+            line="701"
+            column="23"/>
+    </issue>
+
+    <issue
+        id="SetTextI18n"
+        message="String literal in `setText` can not be translated. Use Android resources instead."
+        errorLine1="                + &quot;\n歌曲缓存（上限 &quot; + AudioCache.limitMb(this) + &quot;MB，自动淘汰最旧）  &quot; + audioCount + &quot; 个文件  &quot; + CacheClean.human(audio)"
+        errorLine2="                                                            ~~~~~~~~~~~~~~">
+        <location
+            file="src/main/java/com/grok/cloudmusic/SettingsActivity.java"
+            line="704"
+            column="61"/>
+    </issue>
+
+    <issue
+        id="SetTextI18n"
+        message="String literal in `setText` can not be translated. Use Android resources instead."
+        errorLine1="        rbGd.setText(&quot;GD音乐台 / 兼容 API（需填 source）&quot;);"
+        errorLine2="                     ~~~~~~~~~~~~~~~~~~~~~~~~~~~">
+        <location
+            file="src/main/java/com/grok/cloudmusic/SettingsActivity.java"
+            line="970"
+            column="22"/>
+    </issue>
+
+    <issue
+        id="SetTextI18n"
+        message="String literal in `setText` can not be translated. Use Android resources instead."
+        errorLine1="        rbFlac.setText(&quot;酷我聚合 / flac.music.hi.cn 兼容接口&quot;);"
+        errorLine2="                       ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~">
+        <location
+            file="src/main/java/com/grok/cloudmusic/SettingsActivity.java"
+            line="974"
+            column="24"/>
+    </issue>
+
+    <issue
+        id="SetTextI18n"
+        message="String literal in `setText` can not be translated. Use Android resources instead."
+        errorLine1="        rbLx.setText(&quot;LX Music 自定义音源脚本（.js 网址，或直接导入文本）&quot;);"
+        errorLine2="                     ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~">
+        <location
+            file="src/main/java/com/grok/cloudmusic/SettingsActivity.java"
+            line="978"
+            column="22"/>
+    </issue>
+
+    <issue
+        id="SetTextI18n"
+        message="String literal in `setText` can not be translated. Use Android resources instead."
+        errorLine1="        lxLabel.setText(&quot;LX 脚本文本（可直接粘贴源码，或导入 .txt / .js 文本文件）&quot;);"
+        errorLine2="                        ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~">
+        <location
+            file="src/main/java/com/grok/cloudmusic/SettingsActivity.java"
+            line="1009"
+            column="25"/>
+    </issue>
+
+    <issue
+        id="SetTextI18n"
+        message="Do not concatenate text displayed with `setText`. Use resource string with placeholders."
+        errorLine1="                lxInfo.setText(&quot;当前：本地文本（&quot; + savedText.length() + &quot; 字符）。修改后点「保存」生效；&quot;"
+        errorLine2="                               ^">
+        <location
+            file="src/main/java/com/grok/cloudmusic/SettingsActivity.java"
+            line="1040"
+            column="32"/>
+    </issue>
+
+    <issue
+        id="SetTextI18n"
+        message="String literal in `setText` can not be translated. Use Android resources instead."
+        errorLine1="                        + &quot;清空文本并填写上面的 .js 网址可改回网址方式。&quot;);"
+        errorLine2="                          ~~~~~~~~~~~~~~~~~~~~~~~~~~~">
+        <location
+            file="src/main/java/com/grok/cloudmusic/SettingsActivity.java"
+            line="1041"
+            column="27"/>
+    </issue>
+
+    <issue
+        id="SetTextI18n"
+        message="Do not concatenate text displayed with `setText`. Use resource string with placeholders."
+        errorLine1="                lxInfo.setText(&quot;当前本地文本读取失败：&quot; + OnlineSearch.shortMessage(e) + &quot;；请重新导入或粘贴文本。&quot;);"
+        errorLine2="                               ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~">
+        <location
+            file="src/main/java/com/grok/cloudmusic/SettingsActivity.java"
+            line="1043"
+            column="32"/>
+    </issue>
+
+    <issue
+        id="SetTextI18n"
+        message="Do not concatenate text displayed with `setText`. Use resource string with placeholders."
+        errorLine1="        tip.setText(&quot;接口地址可填任意同协议实现的镜像/自建地址。Token 仅作为 Authorization: Bearer 发送；不需要就留空。&quot;"
+        errorLine2="                    ^">
+        <location
+            file="src/main/java/com/grok/cloudmusic/SettingsActivity.java"
+            line="1079"
+            column="21"/>
+    </issue>
+
+    <issue
+        id="SetTextI18n"
+        message="String literal in `setText` can not be translated. Use Android resources instead."
+        errorLine1="        tip.setText(&quot;接口地址可填任意同协议实现的镜像/自建地址。Token 仅作为 Authorization: Bearer 发送；不需要就留空。&quot;"
+        errorLine2="                    ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~">
+        <location
+            file="src/main/java/com/grok/cloudmusic/SettingsActivity.java"
+            line="1079"
+            column="21"/>
+    </issue>
+
+    <issue
+        id="SetTextI18n"
+        message="String literal in `setText` can not be translated. Use Android resources instead."
+        errorLine1="                + &quot;GD 连接可添加多个（例如同一地址分别配 netease、joox），也可以只启用其中一个。&quot;"
+        errorLine2="                  ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~">
+        <location
+            file="src/main/java/com/grok/cloudmusic/SettingsActivity.java"
+            line="1080"
+            column="19"/>
+    </issue>
+
+    <issue
+        id="SetTextI18n"
+        message="String literal in `setText` can not be translated. Use Android resources instead."
+        errorLine1="                + &quot;LX 连接可填 .js 脚本网址；若脚本是 .txt 文本或手里只有源码，直接在「LX 脚本文本」里粘贴或导入 .txt / .js 文件即可。&quot;"
+        errorLine2="                  ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~">
+        <location
+            file="src/main/java/com/grok/cloudmusic/SettingsActivity.java"
+            line="1081"
+            column="19"/>
+    </issue>
+
+    <issue
+        id="SetTextI18n"
+        message="Do not concatenate text displayed with `setText`. Use resource string with placeholders."
+        errorLine1="                        lxInfo.setText(&quot;保存本地文本失败：&quot; + msg);"
+        errorLine2="                                       ~~~~~~~~~~~~~~~~~">
+        <location
+            file="src/main/java/com/grok/cloudmusic/SettingsActivity.java"
+            line="1134"
+            column="40"/>
+    </issue>
+
+    <issue
+        id="SetTextI18n"
+        message="Do not concatenate text displayed with `setText`. Use resource string with placeholders."
+        errorLine1="            info.setText(&quot;已读取&quot; + (shown.length() == 0 ? &quot;文本&quot; : &quot;「&quot; + shown + &quot;」&quot;) + &quot;：&quot;"
+        errorLine2="                         ^">
+        <location
+            file="src/main/java/com/grok/cloudmusic/SettingsActivity.java"
+            line="1204"
+            column="26"/>
+    </issue>
+
+    <issue
+        id="SetTextI18n"
+        message="Do not concatenate text displayed with `setText`. Use resource string with placeholders."
+        errorLine1="            info.setText(&quot;已粘贴剪贴板文本：&quot; + text.length() + &quot; 字符，点「保存」生效。&quot;);"
+        errorLine2="                         ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~">
+        <location
+            file="src/main/java/com/grok/cloudmusic/SettingsActivity.java"
+            line="1325"
+            column="26"/>
+    </issue>
+
+    <issue
+        id="SetTextI18n"
+        message="Do not concatenate text displayed with `setText`. Use resource string with placeholders."
+        errorLine1="            cloudOrganizeDesc.setText(&quot;当前账号：移动云盘（扫描根目录及子目录）\n本机曲库：&quot; + count);"
+        errorLine2="                                      ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~">
+        <location
+            file="src/main/java/com/grok/cloudmusic/SettingsActivity.java"
+            line="1375"
+            column="39"/>
+    </issue>
+
+    <issue
+        id="SetTextI18n"
+        message="Do not concatenate text displayed with `setText`. Use resource string with placeholders."
+        errorLine1="        cloudOrganizeDesc.setText(&quot;当前扫描范围：&quot; + scope + &quot;\n本机曲库：&quot; + count);"
+        errorLine2="                                  ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~">
+        <location
+            file="src/main/java/com/grok/cloudmusic/SettingsActivity.java"
+            line="1386"
+            column="35"/>
+    </issue>
+
+    <issue
+        id="SetTextI18n"
+        message="Do not concatenate text displayed with `setText`. Use resource string with placeholders."
+        errorLine1="        row.sub.setText(artist + &quot; · &quot; + formatSize(song.size));"
+        errorLine2="                        ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~">
+        <location
+            file="src/main/java/com/grok/cloudmusic/SongAdapter.java"
+            line="107"
+            column="25"/>
+    </issue>
+
+</issues>

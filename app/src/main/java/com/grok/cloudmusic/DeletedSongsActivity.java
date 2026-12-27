@@ -209,8 +209,8 @@ public class DeletedSongsActivity extends Activity {
         if (record == null || record.id.length() == 0 || record.name.length() == 0) {
             return false;
         }
-        File file = new File(getFilesDir(), "library.json");
-        File tmp = new File(getFilesDir(), "library.json.restore.tmp");
+        File file = AccountScope.libraryFile(this);
+        File tmp = new File(file.getParentFile(), "library.json.restore.tmp");
         try {
             JSONArray array;
             if (file.exists() && file.length() > 0) {

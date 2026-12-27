@@ -41,6 +41,9 @@ public final class AccountScope {
     private static volatile String sKey = null;
     private static volatile String sLabel = "";
     private static volatile boolean discovering;
+    /** 9.19.26：登录态代次；clearCurrent 自增并断开在途发现请求，旧响应不能复活已退出账号。 */
+    private static long sessionEpoch;
+    private static volatile HttpURLConnection discoveringConn;
 
     private AccountScope() {
     }
@@ -66,12 +69,22 @@ public final class AccountScope {
     }
 
     public static String currentKey(Context context) {
+        // 9.19.19：云盘账号二选一后，账号级曲库/歌词/封面缓存按 provider+手机号独立命名空间。
+        // 移动云盘不依赖天翼的 encryptAccount/cookie 发现，直接由已保存的授权推导稳定 key。
+        if (context != null && CloudAccounts.isMcloud(context.getApplicationContext())) {
+            String phone = McloudClient.phoneFromAuth(McloudClient.storedAuth(context.getApplicationContext()));
+            String digits = phone == null ? "" : phone.replaceAll("[^0-9A-Za-z]", "");
+            return "mcloud_" + (digits.length() == 0 ? "default" : digits);
+        }
         ensureLoaded(context);
         String k = sKey;
         return k == null ? "" : k;
     }
 
     public static String currentLabel(Context context) {
+        if (context != null && CloudAccounts.isMcloud(context.getApplicationContext())) {
+            return McloudClient.maskPhone(McloudClient.phoneFromAuth(McloudClient.storedAuth(context.getApplicationContext())));
+        }
         ensureLoaded(context);
         return sLabel == null ? "" : sLabel;
     }
@@ -88,6 +101,55 @@ public final class AccountScope {
             return context.getFilesDir();
         }
         return new File(new File(context.getFilesDir(), "accounts"), k);
+    }
+
+    /**
+     * 云盘扫描曲库（library.json）跟账号走：accounts/&lt;key&gt;/library.json。
+     * 没有账号时才退回旧的 files/library.json（登录页/旧版兼容）；旧全局库在首次得知
+     * 账号 key 时由 migrateLegacyLibrary 迁到当前账号，避免换号看到上一账号的曲库。
+     */
+    public static File libraryFile(Context context) {
+        ensureLoaded(context);
+        String k = currentKey(context);
+        if (k.length() == 0) {
+            return new File(context.getFilesDir(), "library.json");
+        }
+        File dir = accountDir(context);
+        if (!dir.exists()) {
+            dir.mkdirs();
+        }
+        return new File(dir, "library.json");
+    }
+
+    /** 9.18.0 → 9.19：把旧的全局 files/library.json 移到当前账号目录（只做一次）。 */
+    public static void migrateLegacyLibrary(Context context) {
+        try {
+            File legacy = new File(context.getFilesDir(), "library.json");
+            File dst = libraryFile(context);
+            if (dst.equals(legacy) || dst.exists() || !legacy.exists() || legacy.length() <= 0) {
+                return;
+            }
+            File parent = dst.getParentFile();
+            if (parent != null && !parent.exists()) parent.mkdirs();
+            File tmp = new File(dst.getParentFile(), "library.json.migrate.tmp");
+            FileInputStream in = new FileInputStream(legacy);
+            FileOutputStream out = new FileOutputStream(tmp);
+            try {
+                byte[] buf = new byte[32 * 1024];
+                int n;
+                while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
+                out.getFD().sync();
+            } finally {
+                try { out.close(); } catch (Throwable ignored) {}
+                try { in.close(); } catch (Throwable ignored) {}
+            }
+            if (!tmp.renameTo(dst)) {
+                tmp.delete();
+                return;
+            }
+            legacy.delete();
+        } catch (Throwable ignored) {
+        }
     }
 
     /** 歌词/偏移缓存目录：有账号用 `accounts/<key>/meta`，否则沿用旧的 `files/meta`。 */
@@ -261,6 +323,13 @@ public final class AccountScope {
             return;
         }
         synchronized (LOCK) {
+            sessionEpoch++;
+            HttpURLConnection discovering = discoveringConn;
+            discoveringConn = null;
+            AccountScope.discovering = false;
+            if (discovering != null) {
+                try { discovering.disconnect(); } catch (Throwable ignored) { }
+            }
             ensureLoaded(context);
             sKey = "";
             sLabel = "";
@@ -275,14 +344,13 @@ public final class AccountScope {
 
     /** 读取云盘用户信息，拿到 encryptAccount 并激活账号缓存目录；失败静默（下次再试）。 */
     private static void fetchAndActivate(Context app, String cookies) {
+        final long epoch;
         synchronized (LOCK) {
-            if (discovering) {
-                return;
-            }
             if (cookies == null || cookies.length() == 0) {
                 return;
             }
             discovering = true;
+            epoch = sessionEpoch;
         }
         HttpURLConnection conn = null;
         InputStream in = null;
@@ -295,6 +363,7 @@ public final class AccountScope {
             conn.setRequestProperty("Accept", "application/json;charset=UTF-8");
             conn.setRequestProperty("Referer", "https://cloud.189.cn/");
             conn.setRequestProperty("Cookie", cookies);
+            discoveringConn = conn;
             int code = conn.getResponseCode();
             if (code != 200) {
                 return;
@@ -317,7 +386,19 @@ public final class AccountScope {
             if (enc.length() == 0) {
                 return;
             }
-            activate(app, enc, o.optString("userAccount", ""));
+            synchronized (LOCK) {
+                if (epoch != sessionEpoch) {
+                    Diag.log(app, "account discover stale epoch dropped");
+                    return;
+                }
+                String latestCookies = null;
+                try { latestCookies = CookieManager.getInstance().getCookie("https://cloud.189.cn"); } catch (Throwable ignored) { }
+                if (latestCookies == null || !cookies.equals(latestCookies)) {
+                    Diag.log(app, "account discover stale cookie dropped");
+                    return;
+                }
+                activate(app, enc, o.optString("userAccount", ""));
+            }
         } catch (Throwable t) {
             Diag.log(app, "account discover fail " + t.getClass().getSimpleName());
         } finally {
@@ -331,7 +412,10 @@ public final class AccountScope {
                 conn.disconnect();
             }
             synchronized (LOCK) {
-                discovering = false;
+                if (discoveringConn == conn) {
+                    discoveringConn = null;
+                    discovering = false;
+                }
             }
         }
     }

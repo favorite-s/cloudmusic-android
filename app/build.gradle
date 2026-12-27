@@ -37,18 +37,26 @@ android {
         applicationId 'com.grok.cloudmusic'
         minSdk 24
         targetSdk 34
-        versionCode 1019
-        versionName '9.17.0'
+        versionCode 1074
+        versionName '9.20.3'
         // 原创作者署名（写入 BuildConfig / AndroidManifest meta-data / 设置页）
         buildConfigField "String", "APP_AUTHOR", "\"栖叶\""
         buildConfigField "String", "APP_COPYRIGHT", "\"© 2026 栖叶\""
         manifestPlaceholders = [appAuthor: '栖叶', appCopyright: '© 2026 栖叶']
         buildConfigField "boolean", "FLOAT_LYRIC", "true"
+        // 不在默认配置里内置任何在线源（含 LX 脚本）；连接全部由用户自行添加。
+        // 如需自用预置构建，可显式 -PonlinePresets=true；默认/公开构建为空。
+        buildConfigField "boolean", "ONLINE_PRESETS", (project.findProperty('onlinePresets') ?: 'false').toString()
     }
 
     buildTypes {
         release {
-            minifyEnabled false
+            // 公开构建绝不内置任何在线源/预置脚本，不受 -PonlinePresets 参数影响。
+            buildConfigField "boolean", "ONLINE_PRESETS", "false"
+            // 9.19.43：发布包启用 R8 代码裁剪/混淆与资源裁剪；显式保留 WebView JS Bridge 方法名。
+            minifyEnabled true
+            shrinkResources true
+            proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
             if (keystorePropsFile.exists()) {
                 signingConfig signingConfigs.release
             }
@@ -63,7 +71,9 @@ android {
     }
 
     lint {
-        abortOnError false
+        // 9.19.44：恢复发布门禁。历史静态告警收入基线，新增 error 会让 CI/发布构建失败，避免继续带病发布。
+        abortOnError true
+        baseline file('lint-baseline.xml')
     }
 }
 
@@ -76,4 +86,8 @@ dependencies {
     implementation 'androidx.media3:media3-session:1.4.1'
     // 登录页：向跨域登录 iframe 注入触摸/布局修复脚本（仅登录页使用）
     implementation 'androidx.webkit:webkit:1.11.0'
+
+    // 纯 JVM 逻辑测试：歌词/偏移 A/B/C 对拍向量（testImplementation，不进 APK）
+    testImplementation 'junit:junit:4.13.2'
+    testImplementation 'org.json:json:20231013'
 }

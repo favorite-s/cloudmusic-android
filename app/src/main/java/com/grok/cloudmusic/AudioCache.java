@@ -125,53 +125,22 @@ public class AudioCache {
     }
 
     /**
-     * 已从曲库手动下载完成的歌曲（扫描 files/download，只返回曲库里仍存在且文件完整的那些）。
-     * 顺序按 library.json 里的曲库顺序；只读，不发网络请求。
+     * 已从云盘手动下载完成的歌曲：读设备级索引 files/local/downloads.json，
+     * 不再依赖 library.json（切换账号/退出后依然可列出）。旧版下载在首次读取时自动迁入索引。
      */
     public static List<Song> downloadedSongs(Context context) {
-        List<Song> out = new ArrayList<>();
         if (context == null) {
-            return out;
+            return new ArrayList<>();
         }
-        Context app = context.getApplicationContext();
-        File lib = new File(app.getFilesDir(), "library.json");
-        if (!lib.exists() || lib.length() <= 0 || lib.length() > 20L * 1024 * 1024) {
-            return out;
-        }
-        try {
-            byte[] buf = new byte[(int) lib.length()];
-            try (FileInputStream in = new FileInputStream(lib)) {
-                int offset = 0;
-                int read;
-                while (offset < buf.length
-                        && (read = in.read(buf, offset, buf.length - offset)) > 0) {
-                    offset += read;
-                }
-            }
-            JSONArray array = new JSONArray(new String(buf, "UTF-8"));
-            for (int i = 0; i < array.length(); i++) {
-                JSONObject item = array.optJSONObject(i);
-                if (item == null) {
-                    continue;
-                }
-                String id = item.optString("id", "");
-                String name = item.optString("name", "");
-                long size = item.optLong("size", 0L);
-                if (id.length() == 0 && name.length() == 0) {
-                    continue;
-                }
-                Song song = new Song(id, name, size);
-                if (hasDownloaded(app, song)) {
-                    out.add(song);
-                }
-            }
-        } catch (Throwable ignored) {
-        }
-        return out;
+        return DeviceStore.downloads(context.getApplicationContext());
     }
 
     /** 能直接播放的本地文件：优先手动下载的，其次自动缓存的 */
     public static File localFile(Context context, Song song) {
+        File imported = DeviceStore.localAudioFile(context, song);
+        if (imported != null && imported.exists() && imported.length() > 0) {
+            return imported;
+        }
         File downloaded = downloadFile(context, song);
         if (downloaded != null && downloaded.exists() && downloaded.length() > 0) {
             return downloaded;
@@ -193,18 +162,24 @@ public class AudioCache {
         }
         Context app = context.getApplicationContext();
         boolean removed = false;
+        boolean removedDownload = false;
         File[] targets = {downloadFile(app, song), file(app, song)};
-        for (File f : targets) {
+        for (int ti = 0; ti < targets.length; ti++) {
+            File f = targets[ti];
             if (f == null) {
                 continue;
             }
             if (f.exists() && f.delete()) {
                 removed = true;
+                if (ti == 0) removedDownload = true;
             }
             File part = new File(f.getParentFile(), f.getName() + ".part");
             if (part.exists() && part.delete()) {
                 removed = true;
             }
+        }
+        if (removedDownload && song != null && song.id != null) {
+            DeviceStore.removeDownload(app, song.id);
         }
         if (removed) {
             Diag.log(app, "audio local delete " + keyOf(song));
@@ -232,14 +207,8 @@ public class AudioCache {
         enqueue(context, song, url, false, callback);
     }
 
-    /** 用户手动下载到「下载缓存」；不参与滚动淘汰，只能到设置里手动清空。 */
-    public static void saveDownload(Context context, Song song, String url) {
-        enqueue(context, song, url, true, null);
-    }
-
-    public static void saveDownload(Context context, Song song, String url, DownloadCallback callback) {
-        enqueue(context, song, url, true, callback);
-    }
+    // 9.19.42：手动下载统一只走 Downloads.start（files/download 单写者）。移除了旧的 AudioCache.saveDownload 入口，
+    // 避免同一目标 .audio 被 Downloads 与 AudioCache 两套 worker 同时写；AudioCache 仅负责 files/audio 滚动缓存（busy 串行）。
 
     private static void enqueue(Context context, Song song, String url, boolean permanent,
                                 DownloadCallback callback) {
@@ -321,12 +290,22 @@ public class AudioCache {
                 out.write(buffer, 0, n);
             }
             out.flush();
+            try { out.getFD().sync(); } catch (Throwable ignoredSync) { }
             out.close();
             out = null;
             in.close();
             in = null;
             if (part.length() > 0) {
-                part.renameTo(target);
+                if (target.exists()) {
+                    //noinspection ResultOfMethodCallIgnored
+                    target.delete();
+                }
+                if (!part.renameTo(target)) {
+                    Diag.log(context, "audio copy rename fail " + target.getName());
+                    //noinspection ResultOfMethodCallIgnored
+                    part.delete();
+                    return;
+                }
                 target.setLastModified(System.currentTimeMillis());
                 Diag.log(context, (permanent ? "audio download ok " : "audio cache ok ")
                         + target.getName() + " " + (target.length() / 1024) + "KB(copy)");
@@ -355,6 +334,49 @@ public class AudioCache {
         }
     }
 
+    private static long parseRangeStart(String header) {
+        if (header == null) return -1L;
+        try {
+            String h = header.trim().toLowerCase(java.util.Locale.US);
+            if (!h.startsWith("bytes")) return -1L;
+            String rest = h.substring(5).trim();
+            int dash = rest.indexOf('-');
+            int slash = rest.indexOf('/');
+            if (dash <= 0 || (slash >= 0 && slash < dash)) return -1L;
+            return Long.parseLong(rest.substring(0, dash).trim());
+        } catch (Throwable t) {
+            return -1L;
+        }
+    }
+
+    private static String readValidator(File f) {
+        if (f == null || !f.isFile() || f.length() <= 0 || f.length() > 2048) return "";
+        FileInputStream in = null;
+        try {
+            in = new FileInputStream(f);
+            byte[] b = new byte[(int) f.length()];
+            int off = 0, n;
+            while (off < b.length && (n = in.read(b, off, b.length - off)) > 0) off += n;
+            return new String(b, 0, off, java.nio.charset.StandardCharsets.UTF_8).trim();
+        } catch (Throwable t) {
+            return "";
+        } finally {
+            try { if (in != null) in.close(); } catch (Throwable ignored) { }
+        }
+    }
+
+    private static void writeValidator(File f, String v) {
+        FileOutputStream out = null;
+        try {
+            out = new FileOutputStream(f, false);
+            out.write(v.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            out.flush();
+        } catch (Throwable ignored) {
+        } finally {
+            try { if (out != null) out.close(); } catch (Throwable ignored) { }
+        }
+    }
+
     private static void downloadNow(Context context, File target, String url, boolean permanent,
                                     long expectedSize) {
         File part = new File(target.getParentFile(), target.getName() + ".part");
@@ -367,6 +389,14 @@ public class AudioCache {
             FileOutputStream out = null;
             try {
                 long existing = part.exists() ? part.length() : 0;
+                File validatorFile = new File(part.getParentFile(), part.getName() + ".validator");
+                String savedValidator = existing > 0 ? readValidator(validatorFile) : "";
+                if (existing > 0 && savedValidator.length() == 0) {
+                    // 无版本凭据的旧残片不可安全续传：丢弃从头下载。
+                    //noinspection ResultOfMethodCallIgnored
+                    part.delete();
+                    existing = 0;
+                }
                 conn = (HttpURLConnection) new URL(url).openConnection();
                 conn.setConnectTimeout(10000);
                 conn.setReadTimeout(30000);
@@ -376,13 +406,44 @@ public class AudioCache {
                     conn.setRequestProperty("Range", "bytes=" + existing + "-");
                 }
                 int code = conn.getResponseCode();
+                String remoteValidator = conn.getHeaderField("ETag");
+                if (remoteValidator == null || remoteValidator.trim().length() == 0) {
+                    remoteValidator = conn.getHeaderField("Last-Modified");
+                }
+                remoteValidator = remoteValidator == null ? "" : remoteValidator.trim();
+                if ((code == 200 || code == 206) && existing > 0
+                        && (remoteValidator.length() == 0 || !remoteValidator.equals(savedValidator))) {
+                    Diag.log(context, "audio download validator changed -> restart " + target.getName());
+                    //noinspection ResultOfMethodCallIgnored
+                    part.delete();
+                    //noinspection ResultOfMethodCallIgnored
+                    validatorFile.delete();
+                    Thread.sleep(200);
+                    continue;
+                }
                 if (code == 206 && existing > 0) {
-                    // 断点续传：从已有 .part 继续
+                    // 9.19.25：断点续传必须确认 Content-Range 起点就是已有 .part 长度，错位分片绝不能拼进来。
+                    String cr = conn.getHeaderField("Content-Range");
+                    long rangeStart = parseRangeStart(cr);
+                    if (rangeStart < 0 || rangeStart != existing) {
+                        Diag.log(context, "audio download range mismatch want=" + existing + " got=" + rangeStart);
+                        if (part.exists()) part.delete();
+                        Thread.sleep(500);
+                        continue;
+                    }
                 } else if (code == 200) {
-                    existing = 0; // 服务器不支持 Range 或从头开始
+                    existing = 0; // 服务器不支持 Range 或从头开始，覆盖旧 .part
+                    if (remoteValidator.length() > 0) writeValidator(validatorFile, remoteValidator);
                 } else {
                     Diag.log(context, "audio download http " + code + " attempt=" + attempt
                             + " " + target.getName());
+                    if (code == 416) {
+                        // 本地残片已到/超过远端长度：丢弃后从头重取，不能把残片当完整文件。
+                        if (part.exists()) part.delete();
+                        //noinspection ResultOfMethodCallIgnored
+                        validatorFile.delete();
+                        continue;
+                    }
                     if (code >= 400 && code < 500) {
                         break; // 401/403 这类过期/无权限，重试没有意义
                     }
@@ -415,15 +476,27 @@ public class AudioCache {
                     Thread.sleep(1000);
                     continue;
                 }
-                if (expectedSize > 0 && got > 0 && Math.abs(got - expectedSize) > 1024) {
+                if (expectedSize > 0 && got != expectedSize) {
                     // 下载结果与曲库记录大小明显不符（错误页/换了文件）：不能当作成功缓存
-                    Diag.log(context, "audio download size mismatch " + target.getName()
-                            + " got=" + got + " expected=" + expectedSize);
-                    part.delete();
-                    break;
+                        Diag.log(context, "audio download size mismatch " + target.getName()
+                                + " got=" + got + " expected=" + expectedSize);
+                        part.delete();
+                        //noinspection ResultOfMethodCallIgnored
+                        validatorFile.delete();
+                        break;
                 }
                 if (got > 0) {
-                    part.renameTo(target);
+                    if (target.exists()) {
+                        //noinspection ResultOfMethodCallIgnored
+                        target.delete();
+                    }
+                    if (!part.renameTo(target)) {
+                        Diag.log(context, "audio download rename fail " + target.getName());
+                        // 保留 .part 不冒充已完成；下一次重新取链时可从头覆盖。
+                        break;
+                    }
+                    //noinspection ResultOfMethodCallIgnored
+                    validatorFile.delete();
                     target.setLastModified(System.currentTimeMillis());
                     Diag.log(context, (permanent ? "audio download ok " : "audio cache ok ")
                             + target.getName() + " " + (target.length() / 1024) + "KB attempt=" + attempt);

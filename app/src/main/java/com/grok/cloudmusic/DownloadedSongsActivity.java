@@ -136,6 +136,40 @@ public class DownloadedSongsActivity extends Activity {
             textLp.rightMargin = dp(12);
             row.addView(textCol, textLp);
 
+            TextView play = new TextView(this);
+            play.setText("播放");
+            play.setTextSize(14);
+            play.setTextColor(ThemeKit.accent(this));
+            play.setGravity(Gravity.CENTER);
+            play.setPadding(dp(8), dp(8), dp(8), dp(8));
+            play.setBackground(Glass.pill(this, false));
+            play.setOnClickListener(v -> {
+                MainActivity m = MainActivity.current;
+                if (m != null) m.playDeviceSongPublic(song, false);
+                else Toast.makeText(this, "请从主页「本地音乐」打开", Toast.LENGTH_SHORT).show();
+            });
+            LinearLayout.LayoutParams playLp = new LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+            playLp.rightMargin = dp(6);
+            row.addView(play, playLp);
+
+            TextView lyric = new TextView(this);
+            lyric.setText("歌词");
+            lyric.setTextSize(14);
+            lyric.setTextColor(ThemeKit.text(this));
+            lyric.setGravity(Gravity.CENTER);
+            lyric.setPadding(dp(8), dp(8), dp(8), dp(8));
+            lyric.setBackground(Glass.pill(this, false));
+            lyric.setOnClickListener(v -> {
+                MainActivity m = MainActivity.current;
+                if (m != null) m.playDeviceSongPublic(song, true);
+                else Toast.makeText(this, "请从主页「本地音乐」打开", Toast.LENGTH_SHORT).show();
+            });
+            LinearLayout.LayoutParams lyricLp = new LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+            lyricLp.rightMargin = dp(6);
+            row.addView(lyric, lyricLp);
+
             TextView delete = new TextView(this);
             delete.setText("删除");
             delete.setTextSize(14);
@@ -176,7 +210,7 @@ public class DownloadedSongsActivity extends Activity {
     }
 
     private void confirmDelete(final Song song) {
-        new AlertDialog.Builder(this)
+        ThemeKit.dialog(this)
                 .setTitle("删除下载")
                 .setMessage("只删除本机已下载的音频文件，曲库和收藏不受影响。\n\n" + titleOf(song))
                 .setNegativeButton("取消", null)
@@ -203,6 +237,7 @@ public class DownloadedSongsActivity extends Activity {
         if (part != null && part.exists()) {
             part.delete();
         }
+        DeviceStore.removeDownload(this, song == null ? null : song.id);
         Diag.log(this, "download list delete " + (song == null ? "null" : song.name) + " ok=" + ok);
         Toast.makeText(this, ok ? "已删除下载：" + titleOf(song) : "删除失败，请重试",
                 Toast.LENGTH_SHORT).show();

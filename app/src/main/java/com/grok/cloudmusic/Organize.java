@@ -8,7 +8,7 @@ import android.content.Context;
 import android.content.SharedPreferences;
 
 /**
- * 曲库整理开关：去下载器后缀 / 纠正歌手歌名顺序 / 过滤非音乐 /
+ * 曲库整理开关：去下载器后缀 / 上传时间戳与纯数字 _N 重复序号 / 纠正歌手歌名顺序 / 过滤非音乐 /
  * 合并“同名且体积差 < 0.5MB”的重复版本。关掉即恢复原始文件名显示。
  */
 public class Organize {

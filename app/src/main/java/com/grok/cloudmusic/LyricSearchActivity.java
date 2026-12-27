@@ -58,29 +58,42 @@ public class LyricSearchActivity extends Activity {
 
     private static class Preview {
         ScrollView scroll;
-        TextView body;
-        String lyric;
+        LinearLayout linesBox;
+        KaraokeText activeSweep;
+        int[] times;
+        String[] texts;
         int shown = -2;
     }
+    private int previewOffset;
 
     private final Runnable previewTick = new Runnable() {
         @Override
         public void run() {
-            int pos = PlayerService.position();
+            int pos = PlayerService.position() + previewOffset;
+            int duration = PlayerService.duration();
             for (int i = 0; i < previews.size(); i++) {
                 Preview preview = previews.get(i);
-                int at = lineIndex(preview.lyric, pos);
-                if (at == preview.shown) {
-                    continue;
+                int[] times = preview.times;
+                String[] texts = preview.texts;
+                if (times == null || texts == null) continue;
+                int at = -1;
+                for (int k = 0; k < times.length && k < texts.length; k++) {
+                    if (times[k] <= pos) at = k; else break;
                 }
-                preview.shown = at;
-                preview.body.setText(highlightLyric(preview.lyric, at));
-                if (at >= 0) {
-                    int y = at * dp(22);
-                    preview.scroll.smoothScrollTo(0, Math.max(0, y - dp(80)));
+                if (at != preview.shown) {
+                    preview.shown = at;
+                    moveSweepToActiveLine(preview, at);
+                    if (at >= 0) mainScrollToPreview(preview, at);
                 }
+                String line = at >= 0 && at < texts.length ? texts[at] : "";
+                int start = at >= 0 && at < times.length ? times[at] : 0;
+                int end = at >= 0 && at + 1 < times.length ? times[at + 1]
+                        : (duration > start ? duration : start + 5000);
+                float ratio = end > start ? (pos - start) / (float) (end - start) : 0f;
+                ratio = Math.max(0f, Math.min(1f, ratio));
+                if (preview.activeSweep != null) preview.activeSweep.setState(line, ratio);
             }
-            handler.postDelayed(this, 500);
+            handler.postDelayed(this, 80);
         }
     };
 
@@ -123,6 +136,9 @@ public class LyricSearchActivity extends Activity {
 
         Song current = MainActivity.current == null ? null : MainActivity.current.currentSongPublic();
         targetSong = current;
+        // 与真实歌词播放页同一时间轴：PlayerService 原始位置 + 当前歌曲已保存 lyricOffset（旧预览只用原始位置，
+        // 且自己用简化行号解析，遇到 [offset] / 毫秒 / 多时间标签会错位；选中后真正播放走 LyricCache.parse+offset 才对上）。
+        previewOffset = LyricCache.readOffset(this, current == null ? null : current.id);
         String[] pair = SongName.of(current, Organize.enabled(this));
         songInput = input(pair[1]);
         root.addView(row("歌曲", songInput, null));
@@ -164,6 +180,8 @@ public class LyricSearchActivity extends Activity {
 
         LinearLayout actions = new LinearLayout(this);
         actions.setGravity(Gravity.CENTER);
+        // 9.19.38：去掉底部“我要求歌词”入口；保留使用/修改，按钮区略下移并在底部留呼吸空间。
+        actions.setPadding(0, dp(12), 0, dp(6));
         useButton = pill("使用", ThemeKit.accent(this), 0xFFFFFFFF);
         useButton.setOnClickListener(v -> useSelected());
         Button edit = pill("修改", ThemeKit.card(this), ThemeKit.text(this));
@@ -173,14 +191,7 @@ public class LyricSearchActivity extends Activity {
         actions.addView(useButton, half);
         actions.addView(edit, new LinearLayout.LayoutParams(0, dp(44), 1f));
         root.addView(actions);
-
-        Button request = pill("没有满意的，我要求歌词", ThemeKit.card(this), ThemeKit.sub(this));
-        request.setTextSize(11);
-        request.setOnClickListener(v -> editSelected());
-        LinearLayout.LayoutParams reqLp = new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, dp(36));
-        reqLp.topMargin = dp(8);
-        root.addView(request, reqLp);
+        root.setPadding(dp(16), dp(12), dp(16), dp(18));
 
         setContentView(root);
         doSearch();
@@ -271,20 +282,24 @@ public class LyricSearchActivity extends Activity {
             card.addView(meta);
 
             ScrollView scroll = new ScrollView(this);
-            TextView body = new TextView(this);
-            body.setText(highlightLyric(item.lyric, lineIndex(item.lyric, PlayerService.position())));
-            body.setTextSize(14);
-            body.setTextColor(ThemeKit.text(this));
-            body.setLineSpacing(dp(6), 1f);
-            scroll.addView(body);
+            LyricCache.Parsed parsed = LyricCache.parse(item.lyric);
+            LinearLayout linesBox = new LinearLayout(this);
+            linesBox.setOrientation(LinearLayout.VERTICAL);
+            // 上下留白让第一句/最后一句也能滚到视口中央，扫光行不会贴顶或贴底。
+            linesBox.setPadding(0, dp(170), 0, dp(190));
+            for (String lyricLine : parsed.texts) {
+                linesBox.addView(makeLyricLine(lyricLine == null ? "" : lyricLine));
+            }
+            scroll.addView(linesBox);
             LinearLayout.LayoutParams scrollLp = new LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f);
             scrollLp.topMargin = dp(8);
             card.addView(scroll, scrollLp);
             Preview preview = new Preview();
             preview.scroll = scroll;
-            preview.body = body;
-            preview.lyric = item.lyric;
+            preview.linesBox = linesBox;
+            preview.times = parsed.times;
+            preview.texts = parsed.texts;
             previews.add(preview);
 
             LinearLayout.LayoutParams cardLp = new LinearLayout.LayoutParams(
@@ -322,7 +337,7 @@ public class LyricSearchActivity extends Activity {
         editor.setTextSize(12);
         editor.setMinLines(12);
         editor.setGravity(Gravity.TOP);
-        new AlertDialog.Builder(this)
+        ThemeKit.dialog(this)
                 .setTitle("修改歌词（保存后使用）")
                 .setView(editor)
                 .setPositiveButton("保存并使用", (d, w) -> {
@@ -355,25 +370,33 @@ public class LyricSearchActivity extends Activity {
 
     private void saveChosen(Song song, String lyric) {
         synchronized (Favorite.STATE_LOCK) {
-        try {
-            android.content.SharedPreferences sp = AccountScope.chosenPrefs(this);
-            if (song != null && song.id != null) {
-                sp.edit().putString("i:" + song.id, lyric).apply();
-            } else if (song != null && song.name != null) {
-                sp.edit().putString("n:" + song.name, lyric).apply();
+            boolean device = song != null && DeviceStore.isDeviceSong(this, song);
+            try {
+                android.content.SharedPreferences sp = device ? DeviceStore.chosenPrefs(this)
+                        : AccountScope.chosenPrefs(this);
+                if (song != null && song.id != null) {
+                    sp.edit().putString("i:" + song.id, lyric).apply();
+                } else if (song != null && song.name != null) {
+                    sp.edit().putString("n:" + song.name, lyric).apply();
+                }
+            } catch (Exception ignored) {
             }
-        } catch (Exception ignored) {
-        }
-        saveChosenFile(song, lyric);
-        // 自定义歌词改了就触发云同步（和“我喜欢的”同一个云盘名单）
-        LyricSync.markDirty(this);
+            if (device) {
+                writeChosenFileTo(DeviceStore.lyricsDir(this), song, lyric);
+                // 设备层 canonical：只写设备层，不镜像账号层、不触发账号歌词同步。
+            } else {
+                writeChosenFileTo(AccountScope.metaDir(this), song, lyric);
+                // 自定义歌词改了就触发云同步（和“我喜欢的”同一个云盘名单）
+                LyricSync.markDirty(this);
+            }
+            // 底栏/主页立即重读这份新歌词，不用再切封面页再返回
+            LyricLive.invalidate(song == null ? null : song.id);
         }
     }
 
-    private void saveChosenFile(Song song, String lyric) {
+    private void writeChosenFileTo(File dir, Song song, String lyric) {
         String songId = song == null || song.id == null ? "unknown" : song.id;
         try {
-            File dir = AccountScope.metaDir(this);
             if (!dir.exists()) {
                 dir.mkdirs();
             }
@@ -386,7 +409,112 @@ public class LyricSearchActivity extends Activity {
         }
     }
 
+    private interface LyricSource { void fetch(String title, String artist, String query, List<Item> out) throws Exception; }
+
+    private void addResult(List<Item> out, String label, String lyric, String title) {
+        if (!usable(lyric)) return;
+        Item it = new Item();
+        it.label = label + title;
+        it.lyric = lyric;
+        out.add(it);
+    }
+
+    /**
+     * 9.19.35：四个歌词源并行请求（以前网易→LRCLIB→QQ→酷狗完全串行，任一慢/超时都会叠加拖慢）。
+     * 单源超时保留独立线程，最后合并；另给常用查询做 10 分钟内存缓存，重复搜索/改歌手重搜秒开。
+     */
     private List<Item> search(String title, String artist) {
+        final String cacheKey = title + "\u0000" + artist;
+        synchronized (SEARCH_CACHE) {
+            List<Item> cached = SEARCH_CACHE.get(cacheKey);
+            if (cached != null) {
+                ArrayList<Item> copy = new ArrayList<>();
+                for (Item x : cached) { Item y = new Item(); y.label = x.label; y.lyric = x.lyric; copy.add(y); }
+                return copy;
+            }
+        }
+        final List<Item> out = java.util.Collections.synchronizedList(new ArrayList<Item>());
+        final String query = artist.length() == 0 ? title : artist + " " + title;
+        LyricSource netease = (t, a, q, dst) -> {
+            String body = http("https://music.163.com/api/search/get?s=" + URLEncoder.encode(q, "UTF-8")
+                    + "&type=1&limit=5", "https://music.163.com");
+            JSONObject result = new JSONObject(unwrap(body)).optJSONObject("result");
+            JSONArray songs = result == null ? null : result.optJSONArray("songs");
+            if (songs == null) return;
+            for (int i = 0; i < songs.length(); i++) {
+                JSONObject item = songs.optJSONObject(i);
+                if (item == null) continue;
+                long sid = item.optLong("id", 0);
+                if (sid == 0) continue;
+                String lb = http("https://music.163.com/api/song/lyric?id=" + sid + "&lv=1&kv=1&tv=-1", "https://music.163.com");
+                JSONObject lrc = new JSONObject(unwrap(lb)).optJSONObject("lrc");
+                addResult(dst, "网易云 · ", lrc == null ? "" : lrc.optString("lyric", ""), item.optString("name", t));
+            }
+        };
+        LyricSource lrclib = (t, a, q, dst) -> {
+            String body = http("https://lrclib.net/api/search?track_name=" + URLEncoder.encode(t, "UTF-8")
+                    + "&artist_name=" + URLEncoder.encode(a, "UTF-8"), "https://lrclib.net");
+            JSONArray arr = new JSONArray(unwrap(body));
+            for (int i = 0; i < arr.length() && i < 6; i++) {
+                JSONObject item = arr.optJSONObject(i);
+                if (item == null) continue;
+                addResult(dst, "LRCLIB · ", item.optString("syncedLyrics", ""), item.optString("trackName", t));
+            }
+        };
+        LyricSource qq = (t, a, q, dst) -> {
+            String body = http("https://c.y.qq.com/soso/fcgi-bin/client_search_cp?format=json&p=1&n=3&w="
+                    + URLEncoder.encode(q, "UTF-8") + "&cr=1", "https://y.qq.com/");
+            JSONObject data = new JSONObject(unwrap(body)).optJSONObject("data");
+            JSONObject wrap = data == null ? null : data.optJSONObject("song");
+            JSONArray songs = wrap == null ? null : wrap.optJSONArray("list");
+            if (songs == null) return;
+            for (int i = 0; i < songs.length() && i < 3; i++) {
+                JSONObject item = songs.optJSONObject(i);
+                if (item == null) continue;
+                String lyric = decodeMaybe(http("https://c.y.qq.com/lyric/fcgi-bin/fcg_query_lyric_new.fcg?songmid="
+                        + item.optString("songmid", "") + "&format=json&nobase64=1&g_tk=5381", "https://y.qq.com/"), "lyric");
+                addResult(dst, "QQ音乐 · ", lyric, item.optString("songname", t));
+            }
+        };
+        LyricSource kugou = (t, a, q, dst) -> {
+            String body = http("https://krcs.kugou.com/search?ver=1&man=yes&client=mobi&keyword=" + URLEncoder.encode(q, "UTF-8"),
+                    "https://www.kugou.com/");
+            JSONArray candidates = new JSONObject(unwrap(body)).optJSONArray("candidates");
+            if (candidates == null) return;
+            for (int i = 0; i < candidates.length() && i < 3; i++) {
+                JSONObject item = candidates.optJSONObject(i);
+                if (item == null) continue;
+                String lyric = decodeMaybe(http("https://lyrics.kugou.com/download?ver=1&client=pc&id="
+                        + item.optString("id", "") + "&accesskey=" + item.optString("accesskey", "")
+                        + "&fmt=lrc&charset=utf8", "https://www.kugou.com/"), "content");
+                addResult(dst, "酷狗 · ", lyric, item.optString("song", t));
+            }
+        };
+        final LyricSource[] sources = {netease, lrclib, qq, kugou};
+        java.util.concurrent.ExecutorService pool = java.util.concurrent.Executors.newFixedThreadPool(4);
+        java.util.List<java.util.concurrent.Future<?>> futures = new ArrayList<>();
+        for (LyricSource src : sources) {
+            futures.add(pool.submit(() -> {
+                try { src.fetch(title, artist, query, out); } catch (Throwable ignored) { }
+            }));
+        }
+        pool.shutdown();
+        try { pool.awaitTermination(12, java.util.concurrent.TimeUnit.SECONDS); } catch (InterruptedException ignored) { }
+        for (java.util.concurrent.Future<?> f : futures) {
+            if (!f.isDone()) f.cancel(true);
+        }
+        ArrayList<Item> result;
+        synchronized (out) { result = new ArrayList<>(out); }
+        synchronized (SEARCH_CACHE) {
+            if (SEARCH_CACHE.size() > 24) SEARCH_CACHE.clear();
+            SEARCH_CACHE.put(cacheKey, result);
+        }
+        return result;
+    }
+
+    private static final java.util.Map<String, List<Item>> SEARCH_CACHE = new java.util.LinkedHashMap<>();
+
+    private List<Item> searchSequential(String title, String artist) {
         List<Item> list = new ArrayList<Item>();
         String query = artist.length() == 0 ? title : artist + " " + title;
         try {
@@ -563,6 +691,77 @@ public class LyricSearchActivity extends Activity {
         span.setSpan(new android.text.style.ForegroundColorSpan(ThemeKit.accent(this)), start, stop,
                 android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
         return span;
+    }
+
+    /** 用与播放页相同的 LyricCache.parse 结果做预览高亮，行号与扫光 100% 对齐。 */
+    private CharSequence highlightTexts(String[] texts, int at) {
+        if (texts == null) return "";
+        StringBuilder plain = new StringBuilder();
+        int start = -1, stop = -1;
+        for (int i = 0; i < texts.length; i++) {
+            if (i > 0) plain.append('\n');
+            if (i == at) start = plain.length();
+            plain.append(texts[i] == null ? "" : texts[i]);
+            if (i == at) stop = plain.length();
+        }
+        if (at < 0 || start < 0) return plain.toString();
+        android.text.SpannableString span = new android.text.SpannableString(plain.toString());
+        span.setSpan(new android.text.style.ForegroundColorSpan(ThemeKit.accent(this)), start, stop,
+                android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        return span;
+    }
+
+    private TextView makeLyricLine(String line) {
+        TextView tv = new TextView(this);
+        tv.setText(line);
+        tv.setTextSize(14);
+        tv.setTextColor(ThemeKit.text(this));
+        tv.setLineSpacing(dp(6), 1f);
+        tv.setPadding(0, dp(1), 0, dp(1));
+        return tv;
+    }
+
+    /** 把扫光 K 线就地放进当前行原来的位置：上一行恢复普通文本，当前行替换为 KaraokeText，不再额外占底部一行。 */
+    private void moveSweepToActiveLine(Preview preview, int at) {
+        LinearLayout box = preview.linesBox;
+        if (box == null) return;
+        for (int i = box.getChildCount() - 1; i >= 0; i--) {
+            if (box.getChildAt(i) instanceof KaraokeText) {
+                String old = i < preview.texts.length ? preview.texts[i] : "";
+                box.removeViewAt(i);
+                box.addView(makeLyricLine(old == null ? "" : old), i);
+            }
+        }
+        preview.activeSweep = null;
+        if (at < 0 || at >= preview.texts.length || at >= box.getChildCount()) return;
+        KaraokeText k = new KaraokeText(this);
+        k.setTextSizeDp(14);
+        k.setPadding(0, dp(1), 0, dp(1));
+        box.removeViewAt(at);
+        box.addView(k, at);
+        preview.activeSweep = k;
+    }
+
+    private void mainScrollToPreview(Preview preview, int at) {
+        if (preview == null || preview.scroll == null || preview.linesBox == null) return;
+        final ScrollView scroll = preview.scroll;
+        final LinearLayout box = preview.linesBox;
+        // 当前唱到的扫光行始终滚到歌词视口垂直居中（不是贴在顶部）；等新行替换完成布局后再量真实 top/height。
+        scroll.post(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    View child = box.getChildAt(at);
+                    if (child == null) return;
+                    int viewport = scroll.getHeight();
+                    if (viewport <= 0) viewport = dp(360);
+                    int top = child.getTop();
+                    int h = child.getHeight() > 0 ? child.getHeight() : dp(32);
+                    int target = top + h / 2 - viewport / 2;
+                    scroll.smoothScrollTo(0, Math.max(0, target));
+                } catch (Throwable ignored) { }
+            }
+        });
     }
 
     private static boolean usable(String lyric) {

@@ -1,0 +1,69 @@
+{
+  "note": "云盘音乐 三端歌词/偏移同步 A/B 对拍向量（PC 为基准，2026-12-20）",
+  "rules": {
+    "fields": ["lyrics[{id,text,updatedAt}]", "lyricOffsets[{id,offset,updatedAt}]"],
+    "merge": "逐歌曲 id，updatedAt 较新者胜；时间相同保留本机；无记录=无歌词/偏移 0，不代表删除",
+    "tie": "updatedAt 相同且内容不同 → 本机保留，需补传（本机胜）",
+    "clamp": "offset 统一 ±30000ms，整数；步进 ±500ms",
+    "sign": "effective=positionMs+offset；正 offset = 歌词更早出现",
+    "exclude": "local: / local:online: 设备歌曲不写共享 lyrics/lyricOffsets",
+    "mirror": "仅当前账号云盘库含该 id 时镜像账号层；设备层 canonical，账号层不覆盖设备层"
+  },
+  "input": {
+    "local": {
+      "lyrics": [
+        { "id": "A", "text": "A 本机新歌词", "updatedAt": 2000 },
+        { "id": "B", "text": "B 本机版本", "updatedAt": 1000 }
+      ],
+      "lyricOffsets": [
+        { "id": "A", "offset": 500, "updatedAt": 2000 },
+        { "id": "B", "offset": -500, "updatedAt": 1000 }
+      ]
+    },
+    "remote": {
+      "lyrics": [
+        { "id": "A", "text": "A 云端旧歌词", "updatedAt": 1000 },
+        { "id": "B", "text": "B 云端同时间不同内容", "updatedAt": 1000 },
+        { "id": "C", "text": "C 云端较新歌词", "updatedAt": 3000 }
+      ],
+      "lyricOffsets": [
+        { "id": "A", "offset": -1000, "updatedAt": 1000 },
+        { "id": "B", "offset": 500, "updatedAt": 1000 },
+        { "id": "C", "offset": 0, "updatedAt": 3000 }
+      ]
+    }
+  },
+  "expected": {
+    "mergedLyrics": [
+      { "id": "A", "text": "A 本机新歌词", "updatedAt": 2000 },
+      { "id": "B", "text": "B 本机版本", "updatedAt": 1000 },
+      { "id": "C", "text": "C 云端较新歌词", "updatedAt": 3000 }
+    ],
+    "mergedLyricOffsets": [
+      { "id": "A", "offset": 500, "updatedAt": 2000 },
+      { "id": "B", "offset": -500, "updatedAt": 1000 },
+      { "id": "C", "offset": 0, "updatedAt": 3000 }
+    ],
+    "appliedToLocalOnly": { "lyrics": ["C"], "lyricOffsets": ["C"] },
+    "needsUpload": { "lyrics": true, "lyricOffsets": true },
+    "afterUploadRoundTrip": {
+      "A": "本机 A 歌词/偏移不变（500ms）；改 A 不影响 B",
+      "B": "同 updatedAt 本机胜：B 保留 'B 本机版本' / -500ms",
+      "C": "只把云端较新的 C 写回本机",
+      "secondSyncUpload": false
+    }
+  },
+  "uiProbeAB": {
+    "legacyGlobalOffset500MigratesTo": { "A": 500, "B": 0, "settings.lyricOffsetMs": 0 },
+    "afterAdjust": { "A": 1000, "B": -500 },
+    "chosen": {
+      "A": "A 专属修改歌词",
+      "B": "B 专属修改歌词"
+    },
+    "storage": {
+      "accountOffsets": "accounts/<key>/lyric-offsets.json",
+      "accountChosen": "accounts/<key>/chosen_lyrics.json",
+      "deviceLyrics": "local-lyrics.json（不跟账号；local: 不写共享 JSON）"
+    }
+  }
+}

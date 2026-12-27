@@ -11,7 +11,9 @@
     <!-- 对外名称统一为“云盘音乐” -->
     <application
         android:label="云盘音乐"
-        tools:replace="android:label">
+        android:usesCleartextTraffic="false"
+        android:networkSecurityConfig="@xml/network_security_config_release"
+        tools:replace="android:label,android:usesCleartextTraffic">
         <service
             android:name=".FloatLyricService"
             tools:node="remove" />

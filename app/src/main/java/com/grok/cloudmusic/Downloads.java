@@ -236,6 +236,7 @@ public final class Downloads {
             job = JOBS.remove(keyOf(song));
         }
         stopJob(job);
+        awaitWorkerExit(job, 2500L);
     }
 
     public static void cancelAll() {
@@ -249,6 +250,26 @@ public final class Downloads {
         }
         for (Job job : all) {
             stopJob(job);
+        }
+        // 先全部断连/标记取消，再分别等旧 worker 退出；避免旧线程在新任务/删除之后继续写 .part 或 rename。
+        for (Job job : all) {
+            awaitWorkerExit(job, 2500L);
+        }
+    }
+
+    /** 取消/删除时等待旧 worker 真正退出（有上限，断连后通常毫秒级结束；当前线程自身不 join）。 */
+    private static void awaitWorkerExit(Job job, long timeoutMs) {
+        if (job == null) return;
+        Thread worker;
+        synchronized (job) { worker = job.worker; }
+        if (worker == null || worker == Thread.currentThread()) return;
+        try {
+            worker.join(Math.max(1L, timeoutMs));
+            if (worker.isAlive()) {
+                Diag.log(job.app, "download cancel wait timeout key=" + job.key);
+            }
+        } catch (InterruptedException ie) {
+            Thread.currentThread().interrupt();
         }
     }
 
@@ -317,6 +338,10 @@ public final class Downloads {
             }
             if (finishOk) {
                 Diag.log(job.app, "download ok " + job.song.name + " " + job.bytes + "/" + job.total);
+                // 设备级下载索引 + 把当前账号已有歌词复制到设备歌词层（独立于 library/账号）
+                DeviceStore.addDownload(job.app, job.song);
+                DeviceStore.copyLyricsFromAccount(job.app, job.song.id);
+                DeviceLyrics.prefetchAsync(job.app, job.song);
                 notifyListeners(job.song, true, true);
             } else if (exit) {
                 // 已被取消/删除
@@ -358,6 +383,15 @@ public final class Downloads {
             }
             long existing = part.exists() ? part.length() : 0L;
             job.bytes = existing;
+            File validatorFile = new File(part.getParentFile(), part.getName() + ".validator");
+            String savedValidator = existing > 0 ? readValidator(validatorFile) : "";
+            if (existing > 0 && savedValidator.length() == 0) {
+                // 9.19.30：旧版本留下的分片没有 ETag/Last-Modified 绑定，无法确认同一版本，丢弃重下而不是冒险拼接。
+                //noinspection ResultOfMethodCallIgnored
+                part.delete();
+                existing = 0L;
+                job.bytes = 0L;
+            }
             if (job.total > 0 && existing >= job.total) {
                 return finishFile(job);
             }
@@ -415,6 +449,34 @@ public final class Downloads {
                     responseStart = existing;
                 }
                 String contentRange = conn.getHeaderField("Content-Range");
+                String remoteValidator = conn.getHeaderField("ETag");
+                if (remoteValidator == null || remoteValidator.trim().length() == 0) {
+                    remoteValidator = conn.getHeaderField("Last-Modified");
+                }
+                remoteValidator = remoteValidator == null ? "" : remoteValidator.trim();
+                if (existing > 0) {
+                    if (remoteValidator.length() == 0 || !remoteValidator.equals(savedValidator)) {
+                        Diag.log(job.app, "download validator changed -> restart " + job.song.name);
+                        //noinspection ResultOfMethodCallIgnored
+                        part.delete();
+                        //noinspection ResultOfMethodCallIgnored
+                        validatorFile.delete();
+                        job.bytes = 0L;
+                        continue;
+                    }
+                } else if (remoteValidator.length() > 0) {
+                    writeValidator(validatorFile, remoteValidator);
+                }
+                if (code == 206) {
+                    long rangeStart = parseContentRangeStart(contentRange);
+                    // 9.19.24：断点续传必须确认服务器从我们要的 existing 偏移开始，否则会把错位分片拼成坏文件。
+                    if (rangeStart >= 0 && rangeStart != existing) {
+                        throw new IOException("续传范围错位 want=" + existing + " got=" + rangeStart);
+                    }
+                    if (rangeStart < 0 && existing > 0) {
+                        throw new IOException("续传响应缺少有效 Content-Range");
+                    }
+                }
                 long rangeTotal = parseContentRangeTotal(contentRange);
                 long bodyLength = conn.getContentLengthLong();
                 long total = rangeTotal > 0 ? rangeTotal
@@ -507,7 +569,7 @@ public final class Downloads {
         if (stopRequested(job, gen)) {
             return false;
         }
-        String resolved = CloudUrlResolver.resolve(job.app, job.song.id);
+                String resolved = CloudResolver.resolve(job.app, job.song.id);
         if (stopRequested(job, gen)) {
             return false;
         }
@@ -545,6 +607,50 @@ public final class Downloads {
         }
     }
 
+    /** 解析 "bytes start-end/total" 中的 start；无效返回 -1。 */
+    private static long parseContentRangeStart(String header) {
+        if (header == null) return -1L;
+        String h = header.trim().toLowerCase(java.util.Locale.US);
+        if (!h.startsWith("bytes")) return -1L;
+        try {
+            String rest = h.substring(5).trim();
+            int dash = rest.indexOf('-');
+            int slash = rest.indexOf('/');
+            if (dash <= 0 || (slash >= 0 && slash < dash)) return -1L;
+            return Long.parseLong(rest.substring(0, dash).trim());
+        } catch (Throwable t) {
+            return -1L;
+        }
+    }
+
+    private static String readValidator(File f) {
+        if (f == null || !f.isFile() || f.length() <= 0 || f.length() > 2048) return "";
+        FileInputStream in = null;
+        try {
+            in = new FileInputStream(f);
+            byte[] b = new byte[(int) f.length()];
+            int off = 0, n;
+            while (off < b.length && (n = in.read(b, off, b.length - off)) > 0) off += n;
+            return new String(b, 0, off, java.nio.charset.StandardCharsets.UTF_8).trim();
+        } catch (Throwable t) {
+            return "";
+        } finally {
+            closeQuietly(in);
+        }
+    }
+
+    private static void writeValidator(File f, String v) {
+        FileOutputStream out = null;
+        try {
+            out = new FileOutputStream(f, false);
+            out.write(v.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            out.flush();
+        } catch (Throwable ignored) {
+        } finally {
+            closeQuietly(out);
+        }
+    }
+
     private static boolean finishFile(Job job) throws IOException {
         File part = job.part;
         File target = job.target;
@@ -558,31 +664,57 @@ public final class Downloads {
             }
             throw new IOException("临时文件不存在");
         }
-        if (target.exists() && !target.delete()) {
-            throw new IOException("无法覆盖旧下载文件");
+        File validatorFile = new File(part.getParentFile(), part.getName() + ".validator");
+        if (job.total > 0 && part.length() < job.total) {
+            throw new IOException("下载临时文件不完整 " + part.length() + "/" + job.total);
         }
         boolean renamed = part.renameTo(target);
         if (!renamed) {
+            // 9.19.24：回退复制先写独立临时文件并 fsync，成功后才替换目标；失败只留完整 .part 供续传，绝不把半截目标当已下载。
+            File tmp = new File(part.getParentFile(), part.getName() + ".copy.tmp");
+            if (tmp.exists()) {
+                //noinspection ResultOfMethodCallIgnored
+                tmp.delete();
+            }
             FileInputStream in = null;
             FileOutputStream out = null;
             try {
                 in = new FileInputStream(part);
-                out = new FileOutputStream(target, false);
+                out = new FileOutputStream(tmp, false);
                 byte[] buf = new byte[64 * 1024];
                 int n;
                 while ((n = in.read(buf)) > 0) {
                     out.write(buf, 0, n);
                 }
                 out.flush();
+                try { out.getFD().sync(); } catch (Throwable ignored) { }
             } finally {
                 closeQuietly(out);
                 closeQuietly(in);
+            }
+            if (tmp.length() < part.length()) {
+                //noinspection ResultOfMethodCallIgnored
+                tmp.delete();
+                throw new IOException("回退复制不完整");
+            }
+            // 二次复审：临时副本完整并落盘后才删除旧目标，避免复制失败时连旧文件也提前丢了。
+            if (target.exists() && !target.delete()) {
+                //noinspection ResultOfMethodCallIgnored
+                tmp.delete();
+                throw new IOException("无法覆盖旧下载文件");
+            }
+            if (!tmp.renameTo(target)) {
+                //noinspection ResultOfMethodCallIgnored
+                tmp.delete();
+                throw new IOException("临时下载文件替换目标失败");
             }
             if (!part.delete()) {
                 Diag.log(job.app, "download part delete fail " + part.getName());
             }
         }
         job.bytes = target.length();
+        //noinspection ResultOfMethodCallIgnored
+        validatorFile.delete();
         if (job.total <= 0) {
             job.total = job.bytes;
         }

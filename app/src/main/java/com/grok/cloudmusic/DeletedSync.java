@@ -297,7 +297,7 @@ public final class DeletedSync {
     // ------------------------------------------------------------------
 
     private static boolean removeFromLibrary(Context app, Event e) {
-        File file = new File(app.getFilesDir(), "library.json");
+        File file = AccountScope.libraryFile(app);
         if (!file.exists() || file.length() <= 0) {
             return false;
         }
@@ -339,7 +339,7 @@ public final class DeletedSync {
         if (e.id.length() == 0 || e.name.length() == 0) {
             return false;
         }
-        File file = new File(app.getFilesDir(), "library.json");
+        File file = AccountScope.libraryFile(app);
         try {
             JSONArray arr;
             if (file.exists() && file.length() > 0) {

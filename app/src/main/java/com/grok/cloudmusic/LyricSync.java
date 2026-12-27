@@ -5,6 +5,7 @@
 package com.grok.cloudmusic;
 
 import android.content.Context;
+import android.content.Intent;
 import android.content.SharedPreferences;
 
 import org.json.JSONArray;
@@ -12,8 +13,11 @@ import org.json.JSONObject;
 
 import java.io.File;
 import java.io.FileOutputStream;
+import java.util.ArrayList;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
+import java.util.List;
 import java.util.Map;
 
 /**
@@ -27,6 +31,10 @@ import java.util.Map;
  * 本地改动会立即标 dirty 并触发上传；远端较新条目在恢复收藏时写回本机。
  */
 public final class LyricSync {
+
+    /** 远端较新的歌词/偏移写回账号层后发出，PlayerActivity 重读当前歌词/偏移（设备层不动）。 */
+    public static final String ACTION_LYRIC_SYNCED = "com.grok.cloudmusic.ACTION_LYRIC_SYNCED";
+    public static final String EXTRA_CHANGED_IDS = "ids";
 
     public static final class Lyric {
         public String id;
@@ -56,6 +64,40 @@ public final class LyricSync {
         return id == null ? "unknown" : id.replaceAll("[^A-Za-z0-9._-]", "_");
     }
 
+    /**
+     * 设备层歌曲（云盘手动下载 / 本机导入 / 在线试听）：歌词、偏移、chosen 只走设备层，
+     * 不读写账号层、不进入共享 lyrics/lyricOffsets。账号 meta 的 .off 文件名是 safe(id)，
+     * 因此 local:xxx 会以 local_xxx 的形式出现，这里一并识别。
+     */
+    private static boolean isDeviceSongId(Context context, String id) {
+        if (context == null || id == null || id.length() == 0) {
+            return false;
+        }
+        if (DeviceStore.isDeviceSongId(context, id)) {
+            return true;
+        }
+        return id.startsWith("local_");
+    }
+
+    /** 账号同步只处理账号层歌曲：过滤掉所有设备层歌曲行。 */
+    private static Snapshot accountOnly(Context context, Snapshot in) {
+        Snapshot out = new Snapshot();
+        if (in == null) {
+            return out;
+        }
+        for (Lyric row : in.lyrics.values()) {
+            if (row != null && row.id != null && !isDeviceSongId(context, row.id)) {
+                out.lyrics.put(row.id, row);
+            }
+        }
+        for (Offset row : in.offsets.values()) {
+            if (row != null && row.id != null && !isDeviceSongId(context, row.id)) {
+                out.offsets.put(row.id, row);
+            }
+        }
+        return out;
+    }
+
     /** 读取本机：chosen_lyric 的 i:<id>（自定义歌词） + files/meta/<id>.off（偏移）。 */
     public static Snapshot readLocal(Context context) {
         Snapshot out = new Snapshot();
@@ -73,7 +115,7 @@ public final class LyricSync {
                 }
                 String id = key.substring(2);
                 String text = (String) entry.getValue();
-                if (id.length() == 0 || text == null || text.length() == 0) {
+                if (id.length() == 0 || text == null || text.length() == 0 || isDeviceSongId(context, id)) {
                     continue;
                 }
                 File chosen = new File(dir, safe(id) + ".chosen");
@@ -96,7 +138,7 @@ public final class LyricSync {
                         continue;
                     }
                     String id = f.getName().substring(0, f.getName().length() - 4);
-                    if (id.length() == 0) {
+                    if (id.length() == 0 || isDeviceSongId(context, id)) {
                         continue;
                     }
                     Offset o = new Offset();
@@ -166,23 +208,41 @@ public final class LyricSync {
         if (context == null || remote == null) {
             return;
         }
+        ArrayList<String> appliedIds;
         // 与 UI 保存歌词/偏移同一把锁：避免“读旧快照 → 覆盖刚保存的新值”
         synchronized (Favorite.STATE_LOCK) {
-            applyRemoteNewerLocked(context, remote);
+            appliedIds = applyRemoteNewerLocked(context, remote);
+        }
+        if (!appliedIds.isEmpty()) {
+            // 底栏下一 tick 重新读；正开着的 PlayerActivity 通过广播重读当前歌词/offset。
+            LyricLive.invalidate(null);
+            try {
+                Intent i = new Intent(ACTION_LYRIC_SYNCED);
+                i.setPackage(context.getPackageName());
+                i.putStringArrayListExtra(EXTRA_CHANGED_IDS, appliedIds);
+                context.sendBroadcast(i);
+                Diag.log(context, "lyric sync applied broadcast n=" + appliedIds.size());
+            } catch (Throwable ignored) {
+            }
         }
     }
 
-    private static void applyRemoteNewerLocked(Context context, Snapshot remote) {
+    private static ArrayList<String> applyRemoteNewerLocked(Context context, Snapshot remote) {
         Snapshot local = readLocal(context);
+        Snapshot remoteAccount = accountOnly(context, remote);
+        LyricMerge.Result merged = LyricMerge.merge(toMergeLyrics(local.lyrics),
+                toMergeOffsets(local.offsets),
+                toMergeLyrics(remoteAccount.lyrics), toMergeOffsets(remoteAccount.offsets));
         File dir = metaDir(context);
         SharedPreferences sp = AccountScope.chosenPrefs(context);
         SharedPreferences.Editor editor = null;
+        LinkedHashSet<String> appliedIds = new LinkedHashSet<>();
         try {
-            for (Lyric r : remote.lyrics.values()) {
-                Lyric l = local.lyrics.get(r.id);
-                if (l != null && l.updatedAt >= r.updatedAt) {
+            for (LyricMerge.LyricRow r : merged.appliedLyrics) {
+                if (isDeviceSongId(context, r.id)) {
                     continue;
                 }
+                appliedIds.add(r.id);
                 if (editor == null) {
                     editor = sp.edit();
                 }
@@ -214,11 +274,11 @@ public final class LyricSync {
         } catch (Throwable ignored) {
         }
         try {
-            for (Offset r : remote.offsets.values()) {
-                Offset l = local.offsets.get(r.id);
-                if (l != null && l.updatedAt >= r.updatedAt) {
+            for (LyricMerge.OffsetRow r : merged.appliedOffsets) {
+                if (isDeviceSongId(context, r.id)) {
                     continue;
                 }
+                appliedIds.add(r.id);
                 File off = new File(dir, safe(r.id) + ".off");
                 try {
                     FileOutputStream out = new FileOutputStream(off);
@@ -233,38 +293,54 @@ public final class LyricSync {
             }
         } catch (Throwable ignored) {
         }
+        return new ArrayList<String>(appliedIds);
     }
 
     /** 本机是否有云盘尚未包含/比云盘更新的歌词或偏移（用于恢复后把这些本机数据补传上去）。 */
     public static boolean needsUpload(Context context, Snapshot remote) {
         Snapshot local = readLocal(context);
-        if (remote == null) {
-            return !local.lyrics.isEmpty() || !local.offsets.isEmpty();
+        Snapshot r = accountOnly(context, remote);
+        LyricMerge.Result merged = LyricMerge.merge(toMergeLyrics(local.lyrics),
+                toMergeOffsets(local.offsets),
+                toMergeLyrics(r.lyrics), toMergeOffsets(r.offsets));
+        return merged.lyricsNeedUpload || merged.offsetsNeedUpload;
+    }
+
+    private static ArrayList<LyricMerge.LyricRow> toMergeLyrics(Map<String, Lyric> rows) {
+        ArrayList<LyricMerge.LyricRow> out = new ArrayList<LyricMerge.LyricRow>();
+        for (Lyric row : rows.values()) {
+            out.add(new LyricMerge.LyricRow(row.id, row.text, row.updatedAt));
         }
-        for (Lyric l : local.lyrics.values()) {
-            Lyric r = remote.lyrics.get(l.id);
-            if (r == null || l.updatedAt > r.updatedAt
-                    || (l.updatedAt == r.updatedAt && !l.text.equals(r.text))) {
-                return true;
-            }
+        return out;
+    }
+
+    private static ArrayList<LyricMerge.OffsetRow> toMergeOffsets(Map<String, Offset> rows) {
+        ArrayList<LyricMerge.OffsetRow> out = new ArrayList<LyricMerge.OffsetRow>();
+        for (Offset row : rows.values()) {
+            out.add(new LyricMerge.OffsetRow(row.id, row.offset, row.updatedAt));
         }
-        for (Offset l : local.offsets.values()) {
-            Offset r = remote.offsets.get(l.id);
-            if (r == null || l.updatedAt > r.updatedAt
-                    || (l.updatedAt == r.updatedAt && l.offset != r.offset)) {
-                return true;
-            }
-        }
-        return false;
+        return out;
     }
 
     /** 把本机自定义歌词/偏移写入收藏名单 JSON（字段名 lyrics / lyricOffsets）。 */
     public static void appendToJson(Context context, JSONObject root) {
+        appendToJson(context, root, null);
+    }
+
+    /**
+     * 9.19.23（REVIEW S-3）：上传时传入刚读到的远端旧名单。已下载到设备层的歌曲不再出现在账号层 local 里，
+     * 但它原先在云端的歌词/偏移行必须原样带回去，否则下一次任意上传会把其它设备的云端备份删掉。
+     */
+    public static void appendToJson(Context context, JSONObject root, String previousRemoteJson) {
         if (context == null || root == null) {
             return;
         }
         try {
             Snapshot local = readLocal(context);
+            Snapshot prev = null;
+            if (previousRemoteJson != null && previousRemoteJson.length() > 0) {
+                try { prev = parseRemote(previousRemoteJson); } catch (Throwable ignored) { }
+            }
             JSONArray lyrics = new JSONArray();
             for (Lyric row : local.lyrics.values()) {
                 JSONObject o = new JSONObject();
@@ -273,6 +349,18 @@ public final class LyricSync {
                 o.put("updatedAt", row.updatedAt);
                 lyrics.put(o);
             }
+            if (prev != null) {
+                for (Lyric row : prev.lyrics.values()) {
+                    if (row == null || row.id == null || row.text == null || row.text.length() == 0) continue;
+                    if (local.lyrics.containsKey(row.id)) continue;
+                    if (!DeviceStore.isDeviceSongId(context, row.id)) continue;
+                    JSONObject o = new JSONObject();
+                    o.put("id", row.id);
+                    o.put("text", row.text);
+                    o.put("updatedAt", row.updatedAt);
+                    lyrics.put(o);
+                }
+            }
             JSONArray offsets = new JSONArray();
             for (Offset row : local.offsets.values()) {
                 JSONObject o = new JSONObject();
@@ -280,6 +368,18 @@ public final class LyricSync {
                 o.put("offset", row.offset);
                 o.put("updatedAt", row.updatedAt);
                 offsets.put(o);
+            }
+            if (prev != null) {
+                for (Offset row : prev.offsets.values()) {
+                    if (row == null || row.id == null) continue;
+                    if (local.offsets.containsKey(row.id)) continue;
+                    if (!DeviceStore.isDeviceSongId(context, row.id)) continue;
+                    JSONObject o = new JSONObject();
+                    o.put("id", row.id);
+                    o.put("offset", row.offset);
+                    o.put("updatedAt", row.updatedAt);
+                    offsets.put(o);
+                }
             }
             root.put("lyrics", lyrics);
             root.put("lyricOffsets", offsets);

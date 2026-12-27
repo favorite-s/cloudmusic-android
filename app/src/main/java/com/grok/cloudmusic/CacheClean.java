@@ -145,7 +145,15 @@ public class CacheClean {
                             // 歌曲缓存有用户设置的滚动上限（默认 150MB），下载缓存是用户手动下载的；
                             // 两者都走设置里的单独清理按钮，这里不能顺手删
                             || "audio".equals(name)
-                            || "download".equals(name)) {
+                            || "download".equals(name)
+                            // 9.19.0：设备级下载索引/本机导入音乐/设备歌词（不跟账号，不是缓存）
+                            || "local".equals(name)
+                            // 9.19.16：用户在设置里直接导入的 LX 脚本文本、已成功下载的网址型 LX 脚本缓存都不是可清缓存；
+                            // 之前 purgeNonEssential 会把它们当未知目录删掉（本地文本源重启/扫描后失效），必须保留。
+                            || "lx_scripts".equals(name) || "lx_cache".equals(name)
+                            // 9.19.18：在途临时态不是缓存——在线搜索上传的临时下载目录、以及各同步/落盘的 *.tmp
+                            // 可能正被后台线程使用，未知即删会让上传失败/墓碑 rename 失败。
+                            || "online_tmp".equals(name) || name.endsWith(".tmp")) {
                         continue;
                     }
                     freed += deleteAll(child, null);

@@ -58,6 +58,21 @@ public class ThemeKit {
         return 0xFFFFFFFF;
     }
 
+    /**
+     * 所有 AlertDialog 统一入口：按当前深浅模式选系统浅/深对话主题。
+     * 之前直接 new AlertDialog.Builder(context) 时，浅色模式下也是黑底弹窗（DeviceDefault 默认深色）。
+     */
+    public static android.app.AlertDialog.Builder dialog(Context context) {
+        return new android.app.AlertDialog.Builder(context, dialogTheme(context));
+    }
+
+    /** 供 ProgressDialog / 自定义 Dialog 用同一套浅/深窗口主题。 */
+    public static int dialogTheme(Context context) {
+        return isDark(context)
+                ? android.R.style.Theme_DeviceDefault_Dialog_Alert
+                : android.R.style.Theme_DeviceDefault_Light_Dialog_Alert;
+    }
+
     /** 半透明胶囊/圆形底（按钮悬浮在封面或列表上时用） */
     public static int chip(Context context) {
         return isDark(context) ? 0x1FFFFFFF : 0xF2FFFFFF;

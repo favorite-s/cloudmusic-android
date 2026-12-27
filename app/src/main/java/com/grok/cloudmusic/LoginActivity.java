@@ -48,6 +48,14 @@ public class LoginActivity extends Activity {
         super.onCreate(savedInstanceState);
         // 与主界面统一主题（此前写死深绿状态栏 + 大白色矩形 WebView，深色下很突兀）
         ThemeKit.applyWindow(this);
+        // 9.19.24：本 Activity 只承载天翼云盘网页登录。active=mcloud 时绝不能显示“天翼云盘（当前）”
+        // 的旧页头；有授权直接回统一主界面，无授权去移动云盘登录页，保证两页对当前账号的标记一致。
+        if (CloudAccounts.isMcloud(this)) {
+            if (McloudClient.hasAuth(this)) CloudAccounts.openMainFresh(this);
+            else CloudAccounts.openMcloudFresh(this);
+            finish();
+            return;
+        }
         final boolean dark = ThemeKit.isDark(this);
 
         LinearLayout root = new LinearLayout(this);
@@ -90,6 +98,21 @@ public class LoginActivity extends Activity {
         root.addView(header, new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
 
+        // 9.19.16：两个云盘账号二选一，两个入口并排放在一起；互斥、互相独立。
+        LinearLayout providerRow = new LinearLayout(this);
+        providerRow.setOrientation(LinearLayout.HORIZONTAL);
+        providerRow.setPadding(dp(22), dp(2), dp(22), dp(8));
+        TextView tyProvider = providerPill("天翼云盘（当前）", true, v ->
+                android.widget.Toast.makeText(LoginActivity.this, "当前登录：天翼云盘", android.widget.Toast.LENGTH_SHORT).show());
+        TextView mcProvider = providerPill("移动云盘", false, v -> confirmSwitchToMcloud());
+        LinearLayout.LayoutParams plp = new LinearLayout.LayoutParams(0, dp(42), 1f);
+        providerRow.addView(tyProvider, plp);
+        LinearLayout.LayoutParams plp2 = new LinearLayout.LayoutParams(0, dp(42), 1f);
+        plp2.leftMargin = dp(8);
+        providerRow.addView(mcProvider, plp2);
+        root.addView(providerRow, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+
         webView = new WebView(this);
         int cardColor = dark ? 0xFF15151B : 0xFFFFFFFF;
         webView.setBackgroundColor(cardColor);
@@ -117,6 +140,21 @@ public class LoginActivity extends Activity {
         hint.setGravity(Gravity.CENTER);
         hint.setPadding(dp(16), dp(2), dp(16), dp(10));
         root.addView(hint, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+
+        TextView localEntry = new TextView(this);
+        localEntry.setText("先听本机音乐（已下载 / 本机导入）");
+        localEntry.setTextSize(14);
+        localEntry.setTextColor(ThemeKit.accent(this));
+        localEntry.setGravity(Gravity.CENTER);
+        localEntry.setPadding(dp(16), dp(4), dp(16), dp(12));
+        localEntry.setOnClickListener(v -> {
+            Intent local = new Intent(LoginActivity.this, MainActivity.class);
+            local.putExtra("localOnly", true);
+            startActivity(local);
+            overridePendingTransition(R.anim.fade_fast_in, R.anim.fade_fast_out);
+        });
+        root.addView(localEntry, new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
 
         Button done = new Button(this);
@@ -172,7 +210,7 @@ public class LoginActivity extends Activity {
             }
         } catch (Throwable ignored) {
         }
-        settings.setMixedContentMode(WebSettings.MIXED_CONTENT_ALWAYS_ALLOW);
+        settings.setMixedContentMode(BuildConfig.DEBUG ? WebSettings.MIXED_CONTENT_ALWAYS_ALLOW : WebSettings.MIXED_CONTENT_NEVER_ALLOW);
         settings.setUserAgentString(DESKTOP_UA);
 
         installBridge();
@@ -247,6 +285,32 @@ public class LoginActivity extends Activity {
         } catch (Throwable t) {
             return null;
         }
+    }
+
+    private TextView providerPill(String label, boolean selected, View.OnClickListener click) {
+        TextView tv = new TextView(this);
+        tv.setText(label);
+        tv.setTextSize(14);
+        tv.setGravity(Gravity.CENTER);
+        tv.setSingleLine(true);
+        tv.setTextColor(selected ? ThemeKit.onAccent(this) : ThemeKit.text(this));
+        tv.setBackground(Glass.pill(this, selected));
+        tv.setOnClickListener(click);
+        return tv;
+    }
+
+    private void confirmSwitchToMcloud() {
+        ThemeKit.dialog(this)
+                .setTitle("切换到移动云盘？")
+                .setMessage("两个云盘账号互相独立，同一时间只使用一个：\n"
+                        + "• 切换不再退出已保存的天翼登录或清除移动云盘授权，来回切换无需重新登录。\n"
+                        + "• 曲库/收藏/歌词同步仍按当前账号隔离；真正退出请用设置页的「退出登录」。")
+                .setNegativeButton("取消", null)
+                .setPositiveButton("切换到移动云盘", (d, w) -> CloudAccounts.switchToMcloud(this, () -> {
+                    if (McloudClient.hasAuth(this)) CloudAccounts.openMainFresh(this);
+                    else CloudAccounts.openMcloudFresh(this);
+                    overridePendingTransition(R.anim.fade_fast_in, R.anim.fade_fast_out);
+                })).show();
     }
 
     private int dp(int value) {

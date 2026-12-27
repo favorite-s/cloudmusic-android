@@ -13,6 +13,7 @@ import androidx.media3.common.MediaItem;
 import androidx.media3.common.PlaybackException;
 import androidx.media3.common.Player;
 import androidx.media3.datasource.DefaultDataSource;
+import androidx.media3.datasource.DefaultHttpDataSource;
 import androidx.media3.exoplayer.DefaultLoadControl;
 import androidx.media3.exoplayer.ExoPlayer;
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory;
@@ -72,6 +73,7 @@ public class ExoEngine {
     private boolean readyOnce;
     private ParallelHttpDataSource.Factory parallelFactory;
     private String songId = "";
+    private boolean builtParallel;
 
     public ExoEngine(Context context, Listener listener) {
         this.context = context.getApplicationContext();
@@ -127,17 +129,47 @@ public class ExoEngine {
         return Uri.fromFile(new File(url));
     }
 
-    private ExoPlayer build() {
+    /** 只有天翼云盘自己的 CDN 才用并行 Range；移动云盘/第三方任意 URL 走标准单连接 HTTP，避免不支持 Range 时首块后必失败。 */
+    private static boolean wantsParallel(String url) {
+        if (url == null) return false;
+        try {
+            Uri u = Uri.parse(url);
+            String scheme = u.getScheme() == null ? "" : u.getScheme().toLowerCase(java.util.Locale.ROOT);
+            if (!scheme.equals("http") && !scheme.equals("https")) return false;
+            String h = u.getHost() == null ? "" : u.getHost().toLowerCase(java.util.Locale.ROOT);
+            return h.contains("cloudcube") || h.equals("cloud.189.cn") || h.endsWith(".cloud.189.cn")
+                    || h.contains("189.cn");
+        } catch (Throwable t) {
+            return false;
+        }
+    }
+
+    private ExoPlayer build(boolean useParallel) {
         Map<String, String> headers = new HashMap<String, String>();
         headers.put("User-Agent", PlayerService.DESKTOP_UA);
-        headers.put("Referer", "https://cloud.189.cn/");
-        if (parallelFactory == null) {
-            parallelFactory = new ParallelHttpDataSource.Factory(context, headers);
+        headers.put("Referer", songId != null && songId.startsWith(CloudResolver.MCLOUD_ID_PREFIX)
+                ? "https://yun.139.com/" : "https://cloud.189.cn/");
+        androidx.media3.datasource.DataSource.Factory httpFactory;
+        if (useParallel) {
+            if (parallelFactory == null) {
+                parallelFactory = new ParallelHttpDataSource.Factory(context, headers);
+            }
+            parallelFactory.setSongId(songId);
+            // 天翼云盘 CDN 单连接限速约 50KB/s，交给并行 Range DataSource；
+            httpFactory = parallelFactory;
+        } else {
+            // 9.19.20：移动云盘/普通 HTTP(S) 用系统标准 HTTP 数据源，支持 302、无 Range、任意 Content-Type。
+            DefaultHttpDataSource.Factory plain = new DefaultHttpDataSource.Factory()
+                    .setUserAgent(PlayerService.DESKTOP_UA)
+                    .setDefaultRequestProperties(headers)
+                    .setAllowCrossProtocolRedirects(true)
+                    .setConnectTimeoutMs(15000)
+                    .setReadTimeoutMs(20000);
+            httpFactory = plain;
         }
-        parallelFactory.setSongId(songId);
-        // 天翼云盘 CDN 单连接限速约 50KB/s，交给并行 Range DataSource；
+        builtParallel = useParallel;
         // file:// 本地播放仍由 DefaultDataSource 自己处理
-        DefaultDataSource.Factory dataSource = new DefaultDataSource.Factory(context, parallelFactory);
+        DefaultDataSource.Factory dataSource = new DefaultDataSource.Factory(context, httpFactory);
         DefaultLoadControl loadControl = new DefaultLoadControl.Builder()
                 .setBufferDurationsMs(BUFFER_MIN_MS, BUFFER_MAX_MS,
                         BUFFER_FOR_PLAYBACK_MS, BUFFER_FOR_PLAYBACK_MS)
@@ -168,14 +200,19 @@ public class ExoEngine {
         if (parallelFactory != null) {
             parallelFactory.setSongId(this.songId);
         }
+        boolean useParallel = wantsParallel(url);
+        if (player != null && builtParallel != useParallel) {
+            try { player.release(); } catch (Throwable ignored) { }
+            player = null;
+        }
         Diag.log(context, "exo prepare " + briefUrl(url) + " autoplay=" + autoPlay
                 + " artwork=" + (artwork == null ? 0 : artwork.length)
                 + " songId=" + this.songId);
         if (player == null) {
-            player = build();
+            player = build(useParallel);
             player.addListener(playerListener);
             Diag.log(context, "exo built wakeMode=NETWORK buffer="
-                    + BUFFER_FOR_PLAYBACK_MS + "ms focus=own");
+                    + BUFFER_FOR_PLAYBACK_MS + "ms focus=own parallel=" + useParallel);
         } else {
             player.stop();
             player.clearMediaItems();

@@ -43,10 +43,19 @@ public final class LyricCache {
     }
 
     public static File lrcFile(Context context, String songId) {
+        File device = DeviceStore.lrcFile(context, songId);
+        // 设备层歌曲（下载/本机导入/在线试听）只走设备层；即使还没缓存也不回落到账号层。
+        if (DeviceStore.isDeviceSongId(context, songId)) {
+            return device;
+        }
         return new File(AccountScope.metaDir(context), safe(songId) + ".lrc");
     }
 
     public static File offsetFile(Context context, String songId) {
+        File device = DeviceStore.offsetFile(context, songId);
+        if (DeviceStore.isDeviceSongId(context, songId)) {
+            return device;
+        }
         return new File(AccountScope.metaDir(context), safe(songId) + ".off");
     }
 

@@ -1,11 +1,11 @@
 # 作者 / Authors
 
-**栖叶** — 云盘音乐 · Android 版 原创作者（设计、开发与维护）
+**栖叶** — 云盘音乐 · Android 版作者（设计、维护）
 
 - GitHub：[@favorite-s](https://github.com/favorite-s)
 - 项目：云盘音乐 · Android 版 <https://github.com/favorite-s/cloudmusic-android>
 
-云盘音乐系列（Android 版 / 电脑版）由栖叶原创开发。
+云盘音乐系列（Android 版 / 电脑版）由栖叶维护。当前公开的 Android v9.20.3 由 **DSH** 生成并经过测试与整理；生成式技术可能带来错误，详见 `DISCLAIMER.md`。
 
 ## 版权
 

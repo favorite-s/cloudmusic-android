@@ -43,6 +43,7 @@ import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ListView;
 import android.widget.TextView;
+import android.widget.Toast;
 
 import androidx.recyclerview.widget.RecyclerView;
 import androidx.viewpager2.widget.ViewPager2;
@@ -60,9 +61,11 @@ import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -71,13 +74,24 @@ public class MainActivity extends Activity {
     public static MainActivity current;
     /** SettingsActivity 恢复已删除歌曲后置 true，回主页时重读 library.json */
     public static volatile boolean libraryNeedsReload;
+    /** 云盘整理成功后：回主页时自动按新的扫描范围重扫一次 */
+    public static volatile boolean rescanAfterResume;
+    /** 从登录页「先听本机音乐」进入：不强制跳登录，直接看本地音乐 tab。 */
+    private boolean localOnly;
     private static final long MIN_SONG = 2L * 1024 * 1024;
     private static final long MAX_SONG = 150L * 1024 * 1024;
     private static final String TAG_G = "CloudMusic";
     private static final int PAGE_SIZE = 60;
     private static final int PAGE_COUNT = 1000;
-    private static final int PAGE_START = 500;
+    private static final int TAB_COUNT = 4;
+    /** 必须是 TAB_COUNT 的倍数，否则 500+tabIndex 的取模会错位。 */
+    private static final int PAGE_START = 504;
     private static final String TAG_EMPTY = "cmEmptyView";
+    private static final String TAG_ONLINE_STATUS = "cmOnlineStatus";
+    private static final String TAG_ONLINE_EMPTY = "cmOnlineEmpty";
+    private static final String TAG_DEVICE_INFO = "cmDeviceInfo";
+    private static final String TAG_DEVICE_EMPTY = "cmDeviceEmpty";
+    private static final int REQ_IMPORT_LOCAL = 5301;
     private static final int MAX_IN_FLIGHT = 4;
     private static final String LIST_URL =
             "https://cloud.189.cn/api/open/file/listFiles.action?pageSize=60&pageNum=%d&mediaType=0&folderId=%s&iconOption=5&orderBy=name&descending=false";
@@ -93,6 +107,14 @@ public class MainActivity extends Activity {
                     ".catch(function(e){CloudBridge.onError(id,String(e));});};return 'ok';})()";
 
     private final Handler main = new Handler(Looper.getMainLooper());
+    /** 输入搜索词时防抖：连续输入只在停顿后重算一次，避免每个字符都同步 buildGroupPlan/filter 卡主线程。 */
+    private final Runnable searchFilterDebounce = new Runnable() {
+        @Override
+        public void run() {
+            if (isFinishing() || isDestroyed()) return;
+            if (tabIndex == 0 || tabIndex == 1) applyFilter();
+        }
+    };
     private final List<Song> all = new ArrayList<Song>();
     private final List<Song> shownLocal = new ArrayList<Song>();
     private final List<Song> shownFav = new ArrayList<Song>();
@@ -105,6 +127,10 @@ public class MainActivity extends Activity {
     private final Set<Long> seenSizes = new HashSet<Long>();
 
     private WebView apiWeb;
+    /** 仅用于打开 GD 官网计算新版接口签名（1x1 隐藏，不用来取链） */
+    private WebView gdSignWeb;
+    /** LX Music 自定义音源 JS 运行时（1x1 隐藏；网络/加解密走 AndroidLx bridge） */
+    private WebView lxWeb;
     private String prefetchSongId;
     private final java.util.ArrayDeque<String> prefetchQueue = new java.util.ArrayDeque<>();
     private boolean prefetchBusy;
@@ -138,9 +164,11 @@ public class MainActivity extends Activity {
     private TextView barSub;
     private ImageView playButton;
     private Button scanButton;
+    private Button relogin;
     private SongAdapter adapterLocal;
     private SongAdapter adapterFav;
     private Song pendingSong;
+    private OnlineSearch.Track onlinePlayingTrack;
     private ListView listLocal;
     private ListView listFav;
     private int shownLimit = 150;
@@ -160,10 +188,97 @@ public class MainActivity extends Activity {
     private boolean favOnly;
     private TextView tabLocalView;
     private TextView tabFavView;
+    private TextView tabOnlineView;
+    private TextView tabDeviceView;
     private ViewPager2 pager;
     private int tabIndex;
     private int scrollLocal;
     private int scrollFav;
+    // ---- 第二版：主页第三个「在线」标签 ----
+    private final ArrayList<OnlineSearch.Track> onlineTracks = new ArrayList<OnlineSearch.Track>();
+    private final java.util.HashMap<String, String> onlineRowState = new java.util.HashMap<String, String>();
+    private final java.util.HashMap<String, Integer> onlineRowPct = new java.util.HashMap<String, Integer>();
+    private final java.util.HashSet<String> onlineRowOk = new java.util.HashSet<String>();
+    private android.widget.BaseAdapter onlineAdapter;
+    private boolean onlineSearching;
+    private boolean onlineHasResult;
+    private String onlineQuery = "";
+    private String onlineErrors = "";
+    private int onlineSearchSeq;
+    private int onlinePlaySeq;
+    private String onlineLastTriggerQuery = "";
+    private long onlineLastTriggerAt;
+    /** 上传成功的那首：用户切回「云盘音乐」时清掉在线搜索词并定位，立即可见，不用点扫描。 */
+    private String uploadedRevealId;
+    // ---- 云盘 /云盘音乐 前台轻量刷新（B：上传后三端互见；只读云端文件树，不写共享 schema） ----
+    private boolean cloudFolderRefreshBusy;
+    private long cloudFolderLastFavSyncAt;
+    /** 9.19.16：轻量目录刷新失败时退避（20s→40s→…最多5分钟），别对异常接口每20秒死磕。 */
+    private volatile int cloudFolderFailStreak;
+    private volatile long cloudFolderBackoffUntil;
+    /** 上一次在 /云盘音乐 里见到的音频 id（逗号分隔）；用于发现“被用户移走/删掉”的文件并核实。 */
+    private static final String PREF_CLOUD_FOLDER_SEEN = "cloudFolderSeenAudioIds";
+    private final Runnable cloudFolderTick = new Runnable() {
+        @Override
+        public void run() {
+            if (!resumed) return;
+            requestCloudFolderRefresh();
+            main.postDelayed(this, 20000L);
+        }
+    };
+    /** 收藏同步完成信号：FavoritesSync 无广播，前台轻量轮询 lastSuccessAt，变化就补一次目录刷新。 */
+    private final Runnable cloudFolderSyncWatch = new Runnable() {
+        @Override
+        public void run() {
+            if (!resumed) return;
+            long at = FavoritesSync.lastSuccessAt();
+            if (at > cloudFolderLastFavSyncAt) {
+                cloudFolderLastFavSyncAt = at;
+                requestCloudFolderRefresh();
+            }
+            main.postDelayed(this, 2000L);
+        }
+    };
+    // ---- 收藏页同步状态行 / 手动同步按钮 / 前台自动拉取（2026-12-20 用户反馈） ----
+    private LinearLayout favSyncBar;
+    private TextView favSyncTitle;
+    private TextView favSyncSub;
+    private TextView favSyncBtn;
+    private int totalFavRaw;
+    private int favMergedCount;
+    private int localMergedCount;
+    private long lastFavAutoRequestAt;
+    private boolean favSyncTickFirst;
+    private String favSyncTitleShown = "";
+    private String favSyncSubShown = "";
+    private String favSyncBtnShown = "";
+    /** 每 500ms 只更新收藏页状态行（同步中 / 上次成功时间 / 失败提示），不重建列表。 */
+    private final Runnable favSyncUiTick = new Runnable() {
+        @Override
+        public void run() {
+            if (!resumed) return;
+            updateFavSyncBarVisibility();
+            updateFavSyncBar();
+            main.postDelayed(this, 500L);
+        }
+    };
+    /** 前台每 2 分钟与回前台后核对一次云端名单；已有 running/dirty/20s 节流则跳过。 */
+    private final Runnable favSyncPeriodicTick = new Runnable() {
+        @Override
+        public void run() {
+            if (!resumed) return;
+            String reason = favSyncTickFirst ? "foreground" : "periodic";
+            favSyncTickFirst = false;
+            maybeRequestAutomaticFavoritesSync(reason);
+            main.postDelayed(this, 120000L);
+        }
+    };
+    // ---- 第四版：主页第四个「本地音乐」标签（云盘下载 + 本机导入，设备级） ----
+    private final ArrayList<Song> deviceSongs = new ArrayList<Song>();
+    /** 本地音乐未应用搜索框筛选前的真实总数（被旧搜索词挡住时标题仍能看出已有多少首）。 */
+    private int deviceTotalCount;
+    private volatile boolean localCacheScanning;
+    private android.widget.BaseAdapter deviceAdapter;
     private boolean userScrolling;
     /** 手势保护状态：0=还没判定；1=按竖向锁定（禁 pager）；2=明确横向（放行 pager）。 */
     private float pagerGuardX;
@@ -187,6 +302,9 @@ public class MainActivity extends Activity {
                         return;
                     }
                     updateDownloadViews();
+                    if (finished && tabIndex == 3) {
+                        refreshDeviceViews();
+                    }
                     if (finished && statusView != null) {
                         statusView.setText((ok ? "已下载：" : "下载失败：") + displayName(song));
                     }
@@ -199,6 +317,9 @@ public class MainActivity extends Activity {
     private ScrollRail railFav;
     private int retryCount;
     private int playToken;
+    /** 9.19.16：云盘文件被删除后自动移除并跳过；每分钟最多自动跳 5 首，避免一批失效条目把接口打爆。 */
+    private int missingAutoSkips;
+    private long missingAutoSkipWindowAt;
     private int loadToken = -1;
     /** onInfo 已接管当前 playToken 的取链；原生兜底看到这个就不再重复起播 */
     private int urlInfoToken = -1;
@@ -239,14 +360,23 @@ public class MainActivity extends Activity {
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        // 公开发布版：不自动替用户打开任何云盘登录页，也不内置账号。未登录时主界面显示登录入口，由用户自行选择。
         // 账号级歌词/封面缓存：启动即确定当前账号；升级首次或刚登录时短暂获取账号标识并迁移旧缓存
-        AccountScope.discoverBlocking(this, 1500);
+        if (!CloudAccounts.isMcloud(this)) {
+            AccountScope.discoverBlocking(this, 1500);
+            AccountScope.migrateLegacyLibrary(this);
+        }
         if (savedInstanceState != null) {
             scrollLocal = savedInstanceState.getInt("scrollLocal", 0);
             scrollFav = savedInstanceState.getInt("scrollFav", 0);
             tabIndex = savedInstanceState.getInt("tabIndex", 0);
             shownLimit = Math.max(150, savedInstanceState.getInt("shownLimit", 150));
         }
+        if (tabIndex < 0 || tabIndex >= TAB_COUNT) {
+            tabIndex = 0;
+        }
+        localOnly = getIntent().getBooleanExtra("localOnly", false);
+        if (localOnly) tabIndex = 3;
         sortMode = getSharedPreferences("ui", MODE_PRIVATE).getInt("sortMode", 0);
         if (sortMode < 0 || sortMode > 3) {
             sortMode = 0;
@@ -295,7 +425,7 @@ public class MainActivity extends Activity {
         scanButton.setMinWidth(0);
         scanButton.setMinimumWidth(0);
         scanButton.setBackground(Glass.pill(this, true));
-        Button relogin = new Button(this);
+        relogin = new Button(this);
         relogin.setText("登录");
         relogin.setAllCaps(false);
         relogin.setTextSize(13);
@@ -304,6 +434,8 @@ public class MainActivity extends Activity {
         relogin.setMinWidth(0);
         relogin.setMinimumWidth(0);
         relogin.setBackground(Glass.pill(this, false));
+        // 已登录时隐藏“登录”入口；登录态可能在 LoginActivity 成功返回后才变化，onResume 会再刷新。
+        updateReloginVisibility();
         LinearLayout.LayoutParams smallBtn = new LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, dp(36));
         smallBtn.leftMargin = dp(8);
         ImageView sortButton = new ImageView(this);
@@ -332,7 +464,7 @@ public class MainActivity extends Activity {
         tabs.setPadding(dp(4), dp(6), 0, dp(2));
         tabLocalView = new TextView(this);
         final TextView tabLocal = tabLocalView;
-        tabLocal.setText("本地音乐");
+        tabLocal.setText("云盘音乐");
         tabLocal.setTextSize(14);
         tabLocal.setGravity(Gravity.CENTER);
         tabLocal.setPadding(dp(10), dp(6), dp(14), dp(6));
@@ -342,12 +474,25 @@ public class MainActivity extends Activity {
         tabFav.setTextSize(14);
         tabFav.setGravity(Gravity.CENTER);
         tabFav.setPadding(dp(14), dp(6), dp(10), dp(6));
+        tabOnlineView = new TextView(this);
+        final TextView tabOnline = tabOnlineView;
+        tabOnline.setText("在线");
+        tabOnline.setTextSize(14);
+        tabOnline.setGravity(Gravity.CENTER);
+        tabOnline.setPadding(dp(14), dp(6), dp(10), dp(6));
+        tabDeviceView = new TextView(this);
+        final TextView tabDevice = tabDeviceView;
+        tabDevice.setText("本地音乐");
+        tabDevice.setTextSize(14);
+        tabDevice.setGravity(Gravity.CENTER);
+        tabDevice.setPadding(dp(14), dp(6), dp(10), dp(6));
         View.OnClickListener tabClick = v -> {
             Haptics.tap(this);
             if (pager != null) {
-                int target = v == tabFav ? 1 : 0;
+                int target = v == tabFav ? 1 : (v == tabOnline ? 2 : (v == tabDevice ? 3 : 0));
                 int current = pager.getCurrentItem();
-                int delta = target - (current % 2);
+                int currentIndex = ((current % TAB_COUNT) + TAB_COUNT) % TAB_COUNT;
+                int delta = target - currentIndex;
                 if (delta != 0) {
                     pager.setCurrentItem(current + delta, true);
                 }
@@ -355,8 +500,12 @@ public class MainActivity extends Activity {
         };
         tabLocal.setTextColor(ThemeKit.accent(this));
         tabFav.setTextColor(ThemeKit.sub(this));
+        tabOnline.setTextColor(ThemeKit.sub(this));
+        tabDevice.setTextColor(ThemeKit.sub(this));
         tabLocal.setOnClickListener(tabClick);
         tabFav.setOnClickListener(tabClick);
+        tabOnline.setOnClickListener(tabClick);
+        tabDevice.setOnClickListener(tabClick);
 
         statusView = new TextView(this);
         statusView.setTextSize(12);
@@ -371,6 +520,8 @@ public class MainActivity extends Activity {
         adapterLocal.setOnDownloadClicked(this::onDownloadButtonClicked);
         adapterFav.setOnDownloadClicked(this::onDownloadButtonClicked);
         startLocalFileObservers();
+        onlineAdapter = createOnlineAdapter();
+        deviceAdapter = createDeviceAdapter();
 
         pager = new ViewPager2(this);
         pager.setOrientation(ViewPager2.ORIENTATION_HORIZONTAL);
@@ -391,13 +542,41 @@ public class MainActivity extends Activity {
         pager.registerOnPageChangeCallback(new ViewPager2.OnPageChangeCallback() {
             @Override
             public void onPageSelected(int position) {
-                int index = position % 2;
+                int index = position % TAB_COUNT;
                 tabIndex = index;
                 favOnly = index == 1;
-                shown = index == 0 ? shownLocal : shownFav;
+                shown = index == 1 ? shownFav : (index == 3 ? deviceSongs : shownLocal);
                 refreshTabStyle(tabLocalView, tabFavView);
                 syncPageRefs();
+                updateSearchHintForTab();
+                if (index == 0 && uploadedRevealId != null) {
+                    final String reveal = uploadedRevealId;
+                    uploadedRevealId = null;
+                    if (searchBox != null && searchBox.getText().length() > 0) {
+                        searchBox.setText("");
+                    }
+                    lastFilterQuery = "";
+                    main.postDelayed(new Runnable() {
+                        @Override
+                        public void run() {
+                            pendingLocateId = reveal;
+                            homeLocateId = reveal;
+                            locateHomeSong(reveal);
+                        }
+                    }, 260L);
+                }
+                if (index == 2) {
+                    refreshOnlineViews();
+                } else if (index == 3) {
+                    refreshDeviceViews();
+                } else if (!lastFilterQuery.equals(currentQuery())) {
+                    applyFilter();
+                }
                 updateLibraryStatus();
+                if (index == 0) {
+                    // 打开「云盘音乐」页：马上轻量拉一次 /云盘音乐，不等 20s tick
+                    requestCloudFolderRefresh();
+                }
                 // 切标签后按新列表重新预取上下 2 首，避免用另一个标签的相邻歌曲
                 // 没在播放时不要触发随机缓存下载：只是切标签/搜索定位，不应该后台吞流量
                 if (pendingSong != null && (PlayerService.playing() || PlayerService.hasPrepared())) {
@@ -421,10 +600,16 @@ public class MainActivity extends Activity {
                 LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
         tabLocal.setGravity(Gravity.CENTER);
         tabFav.setGravity(Gravity.CENTER);
+        tabOnline.setGravity(Gravity.CENTER);
+        tabDevice.setGravity(Gravity.CENTER);
         tabLocal.setPadding(0, dp(8), 0, dp(8));
         tabFav.setPadding(0, dp(8), 0, dp(8));
+        tabOnline.setPadding(0, dp(8), 0, dp(8));
+        tabDevice.setPadding(0, dp(8), 0, dp(8));
         tabBar.addView(tabLocal, tabLp);
         tabBar.addView(tabFav, tabLp);
+        tabBar.addView(tabOnline, tabLp);
+        tabBar.addView(tabDevice, tabLp);
         header.bind(pager);
         tabBar.bind(pager);
         LinearLayout.LayoutParams barLp = new LinearLayout.LayoutParams(
@@ -432,16 +617,25 @@ public class MainActivity extends Activity {
         barLp.topMargin = dp(4);
         root.addView(tabBar, barLp);
 
+        favSyncBar = buildFavSyncBar();
+        root.addView(favSyncBar, matchWrap());
         root.addView(statusView, matchWrap());
+        updateFavSyncBarVisibility();
         root.addView(pager, new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f));
         root.addView(bar, new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, dp(72)));
         apiWeb = new WebView(this);
         dlWeb = new WebView(this);
+        gdSignWeb = new WebView(this);
+        lxWeb = new WebView(this);
         root.addView(apiWeb, new LinearLayout.LayoutParams(1, 1));
         root.addView(dlWeb, new LinearLayout.LayoutParams(1, 1));
+        root.addView(gdSignWeb, new LinearLayout.LayoutParams(1, 1));
+        root.addView(lxWeb, new LinearLayout.LayoutParams(1, 1));
         setContentView(root);
+        GdSigner.attach(gdSignWeb);
+        LxRuntime.attach(lxWeb);
 
         searchBox.addTextChangedListener(new TextWatcher() {
             @Override
@@ -454,7 +648,19 @@ public class MainActivity extends Activity {
 
             @Override
             public void afterTextChanged(Editable s) {
-                applyFilter();
+                if (tabIndex == 2) {
+                    refreshOnlineLabels();
+                    return;
+                }
+                if (tabIndex == 3) {
+                    refreshDeviceViews();
+                    return;
+                }
+                main.removeCallbacks(searchFilterDebounce);
+                // 清空搜索立即恢复完整列表；连续输入 110ms 内只保留最后一次，减少 applyFilter SLOW 卡顿。
+                int len = s == null ? 0 : s.length();
+                if (len == 0) applyFilter();
+                else main.postDelayed(searchFilterDebounce, 110L);
             }
         });
         // 回车/搜索键：只确认当前输入，不把焦点交给 ViewPager/列表；否则光标消失、键盘还在但打字没反应
@@ -469,6 +675,17 @@ public class MainActivity extends Activity {
             if (!keyEnter && !imeEnter) {
                 return false;
             }
+            if (tabIndex == 2) {
+                Diag.log(MainActivity.this, "online search enter action=" + actionId);
+                hideSearchKeyboard();
+                runOnlineSearchFromBox();
+                return true;
+            }
+            if (tabIndex == 3) {
+                hideSearchKeyboard();
+                refreshDeviceViews();
+                return true;
+            }
             Diag.log(MainActivity.this, "search enter action=" + actionId + " key="
                     + (event == null ? 0 : event.getKeyCode()));
             keepSearchFocus();
@@ -479,6 +696,16 @@ public class MainActivity extends Activity {
         searchBox.setOnKeyListener((v, keyCode, event) -> {
             if (keyCode == android.view.KeyEvent.KEYCODE_ENTER) {
                 if (event.getAction() == android.view.KeyEvent.ACTION_DOWN) {
+                    if (tabIndex == 2) {
+                        hideSearchKeyboard();
+                        runOnlineSearchFromBox();
+                        return true;
+                    }
+                    if (tabIndex == 3) {
+                        hideSearchKeyboard();
+                        refreshDeviceViews();
+                        return true;
+                    }
                     Diag.log(MainActivity.this, "search enter key action=down");
                     keepSearchFocus();
                 }
@@ -495,16 +722,31 @@ public class MainActivity extends Activity {
         relogin.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
+                if (CloudAccounts.isMcloud(MainActivity.this)) {
+                    if (McloudClient.hasAuth(MainActivity.this)) {
+                        updateReloginVisibility();
+                        return;
+                    }
+                    CloudAccounts.openMcloudFresh(MainActivity.this);
+                    return;
+                }
+                // 已登录态绝不重复打开天翼登录页（否则 LoginActivity 检测到已登录又自动回主页）。
+                if (CloudAccounts.hasTianyiLogin()) {
+                    updateReloginVisibility();
+                    return;
+                }
                 startActivity(new Intent(MainActivity.this, LoginActivity.class));
                 overridePendingTransition(R.anim.fade_fast_in, R.anim.fade_fast_out);
             }
         });
         setupApiWeb();
         setupDownloadWeb();
-        if (needLogin()) {
-            startActivity(new Intent(this, LoginActivity.class));
-            overridePendingTransition(R.anim.fade_fast_in, R.anim.fade_fast_out);
+        if (CloudAccounts.isMcloud(this)) {
+            // 9.19.19：移动云盘不依赖天翼 WebView，授权有效即可扫描；主界面/四 tab 完全复用。
+            scanButton.setEnabled(!scanning && McloudClient.hasAuth(this));
+            statusView.setText(McloudClient.hasAuth(this) ? "移动云盘已登录。" + libraryCountLabel() : "移动云盘未登录");
         }
+        // 不自动跳登录：用户需自行点击“登录”并选择云盘账号。
         Deleted.load(this);
         NameFix.load(this);
         CacheClean.trimCovers(AccountScope.coverDir(this), 2000);
@@ -516,13 +758,21 @@ public class MainActivity extends Activity {
         } catch (Throwable ignored) {
         }
         loadLibrary();
+        // 升级迁移：设备层（下载/导入）只补空吸收账号层已有的歌词/偏移/chosen，之后设备歌曲只走设备层。
+        new Thread(() -> {
+            try {
+                DeviceStore.migrateExistingDownloadLyricsOnce(getApplicationContext());
+            } catch (Throwable ignored) {
+            }
+        }, "device-lyric-migrate").start();
         boolean restoring = savedInstanceState != null;
         if (restoring || PlayerService.alive()) {
             if (scrollLocal == 0 && scrollFav == 0) {
                 android.content.SharedPreferences ui = getSharedPreferences("ui", MODE_PRIVATE);
                 scrollLocal = ui.getInt("scrollLocal", 0);
                 scrollFav = ui.getInt("scrollFav", 0);
-                tabIndex = ui.getInt("tab", tabIndex);
+                int prefTab = ui.getInt("tab", tabIndex);
+                tabIndex = prefTab >= 0 && prefTab < TAB_COUNT ? prefTab : 0;
             }
             main.postDelayed(this::restoreScroll, 250);
         } else {
@@ -530,9 +780,21 @@ public class MainActivity extends Activity {
             main.postDelayed(this::scrollToCurrentSong, 400);
             main.postDelayed(this::scrollToCurrentSong, 1400);
         }
+        // 无账号「先听本机音乐」入口：上面的 pref 恢复可能把 tabIndex 覆盖回上次的云盘页，这里强制回本地音乐。
+        if (localOnly) {
+            tabIndex = 3;
+            if (pager != null) pager.setCurrentItem(PAGE_START + tabIndex, false);
+        }
         main.postDelayed(this::prefetchCovers, 3000);
         main.postDelayed(this::fixReversedNames, 9000);
         applyFilter();
+        refreshTabStyle(tabLocalView, tabFavView);
+        updateSearchHintForTab();
+        if (tabIndex == 2) {
+            refreshOnlineViews();
+        } else if (tabIndex == 3) {
+            refreshDeviceViews();
+        }
         restoreLastSong();
     }
 
@@ -756,7 +1018,7 @@ public class MainActivity extends Activity {
             settings.setSafeBrowsingEnabled(true);
         } catch (Throwable ignored) {
         }
-        settings.setMixedContentMode(WebSettings.MIXED_CONTENT_ALWAYS_ALLOW);
+        settings.setMixedContentMode(BuildConfig.DEBUG ? WebSettings.MIXED_CONTENT_ALWAYS_ALLOW : WebSettings.MIXED_CONTENT_NEVER_ALLOW);
         settings.setUserAgentString(LoginActivity.DESKTOP_UA);
         apiWeb.addJavascriptInterface(new CloudBridge(), "CloudBridge");
         apiWeb.setWebViewClient(new WebViewClient() {
@@ -848,6 +1110,11 @@ public class MainActivity extends Activity {
     private void prefetchAround(Song current) {
         if (current == null || shown.isEmpty()) {
             preloadNextId = null;
+            return;
+        }
+        if (CloudAccounts.isMcloud(this)) {
+            // 移动云盘：只用原生 McloudClient 取链预取，不走天翼 WebView。
+            prefetchNextForAuto();
             return;
         }
         if (playMode() == 2) {
@@ -1013,7 +1280,7 @@ public class MainActivity extends Activity {
             settings.setSafeBrowsingEnabled(true);
         } catch (Throwable ignored) {
         }
-        settings.setMixedContentMode(WebSettings.MIXED_CONTENT_ALWAYS_ALLOW);
+        settings.setMixedContentMode(BuildConfig.DEBUG ? WebSettings.MIXED_CONTENT_ALWAYS_ALLOW : WebSettings.MIXED_CONTENT_NEVER_ALLOW);
         settings.setUserAgentString(PlayerService.DESKTOP_UA);
         dlWeb.setWebViewClient(new WebViewClient() {
             @Override
@@ -1096,6 +1363,20 @@ public class MainActivity extends Activity {
             }
         } catch (Exception ignored) {
         }
+        try {
+            if (gdSignWeb != null) {
+                gdSignWeb.resumeTimers();
+                gdSignWeb.onResume();
+            }
+        } catch (Exception ignored) {
+        }
+        try {
+            if (lxWeb != null) {
+                lxWeb.resumeTimers();
+                lxWeb.onResume();
+            }
+        } catch (Exception ignored) {
+        }
     }
 
     /** 日志里只记主机名，不把签名串写进去 */
@@ -1148,9 +1429,13 @@ public class MainActivity extends Activity {
                 String finalUrl = null;
                 String err = null;
                 try {
-                    finalUrl = CloudUrlResolver.resolve(MainActivity.this.getApplicationContext(), songId);
+                    finalUrl = CloudResolver.resolve(MainActivity.this.getApplicationContext(), songId);
                 } catch (Throwable t) {
-                    err = t.getClass().getSimpleName() + " " + t.getMessage();
+                    if (CloudUrlResolver.isFileGone(t)) {
+                        err = CloudUrlResolver.FILE_GONE_MARK + (t.getMessage() == null ? "云盘文件已不存在" : t.getMessage());
+                    } else {
+                        err = t.getClass().getSimpleName() + " " + t.getMessage();
+                    }
                 }
                 final String fn = finalUrl;
                 final String fe = err;
@@ -1347,12 +1632,24 @@ public class MainActivity extends Activity {
         }
     }
 
+    /** 扫描进度：即使新歌数量暂时不涨，已查页数也持续更新，避免“找到 N 首”长时间不动看起来像卡死。 */
+    private void updateScanStatus() {
+        if (statusView != null) {
+            statusView.setText("扫描中：已找到 " + found.size() + " 首 · 已查 " + scanPages + " 页");
+        }
+    }
+
     private void startScan() {
+        if (CloudAccounts.isMcloud(this)) {
+            startMcloudScan();
+            return;
+        }
         if (!apiReady || scanning) {
             statusView.setText(apiReady ? "正在扫描" : "云盘页面还没就绪");
             return;
         }
         scanning = true;
+        updateFavSyncBarVisibility();
         scanHadError = false;
         scanStartMs = android.os.SystemClock.uptimeMillis();
         scanPages = 0;
@@ -1371,13 +1668,119 @@ public class MainActivity extends Activity {
                 allIds.add(oldSong.id);
             }
         }
-        enqueueFolder("-11");
-        statusView.setText("扫描中：已找到 0 首");
+        // 第二版：可按账号持久化扫描根（/云盘音乐）；默认仍是全盘 -11。
+        enqueueFolder(CloudDrive.scanRootId(this));
+        updateScanStatus();
         ScanService.start(this);
         if (apiWeb != null) { apiWeb.resumeTimers(); }
         main.removeCallbacks(keepAlive);
         main.post(keepAlive);
         pumpSoon();
+    }
+
+    /**
+     * 9.19.19：移动云盘账号使用同一个主界面/曲库/收藏/本地播放流程，仅把“扫描”后端换成 McloudClient。
+     * 只收集真实音频扩展名（不含 .mp4 视频）；id 统一加 mc: 前缀，与天翼数字 id、收藏/下载键隔离。
+     */
+    private void startMcloudScan() {
+        if (scanning) {
+            statusView.setText("正在扫描移动云盘…");
+            return;
+        }
+        final String auth = McloudClient.storedAuth(this);
+        if (auth.length() < 20) {
+            CloudAccounts.openMcloudFresh(this);
+            finish();
+            return;
+        }
+        scanning = true;
+        scanHadError = false;
+        scanStartMs = android.os.SystemClock.uptimeMillis();
+        scanPages = 0;
+        scanButton.setEnabled(false);
+        updateFavSyncBarVisibility();
+        statusView.setText("扫描中（移动云盘）：准备读取目录…");
+        ScanService.start(this);
+        Diag.log(this, "mcloud main scan start");
+        final Context app = getApplicationContext();
+        new Thread(() -> {
+            final LinkedHashMap<String, Song> out = new LinkedHashMap<>();
+            final ArrayDeque<String> queue = new ArrayDeque<>();
+            final HashSet<String> seenFolders = new HashSet<>();
+            queue.add("/");
+            seenFolders.add("/");
+            int folders = 0, pages = 0;
+            String fatal = null;
+            boolean authExpired = false;
+            long lastUi = 0L;
+            try {
+                while (!queue.isEmpty() && folders < 600 && out.size() < 5000) {
+                    String fid = queue.poll();
+                    String cursor = "";
+                    HashSet<String> seenCursors = new HashSet<>();
+                    int guard = 0;
+                    do {
+                        McloudClient.ListPage pg = McloudClient.listFiles(auth, fid, cursor);
+                        pages++;
+                        for (McloudClient.Item it : pg.items) {
+                            if (it == null) continue;
+                            if (it.folder) {
+                                if (it.id.length() > 0 && seenFolders.add(it.id)) queue.add(it.id);
+                            } else if (McloudClient.isMusicName(it.name)) {
+                                Song s = new Song(CloudResolver.MCLOUD_ID_PREFIX + it.id, it.name, it.size);
+                                NameFix.apply(s);
+                                out.put(s.id, s);
+                            }
+                        }
+                        String next = pg.nextCursor == null ? "" : pg.nextCursor;
+                        if (next.length() == 0 || !seenCursors.add(next)) break;
+                        cursor = next;
+                        guard++;
+                    } while (guard < 500);
+                    folders++;
+                    long now = System.currentTimeMillis();
+                    if (now - lastUi > 500L) {
+                        lastUi = now;
+                        final int ff = folders, fp = pages, fa = out.size();
+                        runOnUiThread(() -> {
+                            if (!isFinishing() && !isDestroyed()) {
+                                statusView.setText("扫描中（移动云盘）：已找到 " + fa + " 首 · 已查 " + fp + " 页");
+                            }
+                        });
+                    }
+                }
+            } catch (McloudClient.AuthExpiredException ae) {
+                authExpired = true;
+                fatal = ae.getMessage();
+            } catch (Throwable t) {
+                fatal = t.getClass().getSimpleName() + (t.getMessage() == null ? "" : " " + t.getMessage());
+            }
+            final String ffatal = fatal;
+            final boolean fauth = authExpired;
+            final int ff = folders, fp = pages;
+            runOnUiThread(() -> {
+                if (isFinishing() || isDestroyed()) return;
+                if (fauth) {
+                    scanning = false;
+                    scanButton.setEnabled(false);
+                    McloudClient.clearAuth(MainActivity.this);
+                    Diag.log(MainActivity.this, "mcloud main scan auth expired folders=" + ff + " pages=" + fp);
+                    CloudAccounts.openMcloudFresh(MainActivity.this);
+                    finish();
+                    return;
+                }
+                if (ffatal != null) {
+                    scanHadError = true;
+                    Diag.log(MainActivity.this, "mcloud main scan fail folders=" + ff + " pages=" + fp + " err=" + ffatal);
+                }
+                found.clear();
+                found.putAll(out);
+                scanPages = fp;
+                Diag.log(MainActivity.this, "mcloud main scan collected audio=" + out.size()
+                        + " folders=" + ff + " pages=" + fp + (ffatal == null ? "" : " err=" + ffatal));
+                finishScan();
+            });
+        }, "mcloud-main-scan").start();
     }
 
     private final Runnable keepAlive = new Runnable() {
@@ -1451,7 +1854,7 @@ public class MainActivity extends Activity {
             scanning = false;
             main.removeCallbacks(keepAlive);
             scanQueue.clear();
-            scanButton.setEnabled(apiReady);
+            scanButton.setEnabled(apiReady || CloudAccounts.isMcloud(this));
             ScanService.stop(this);
             statusView.setText("会话失效（InvalidSessionKey），请重新登录");
             return;
@@ -1527,8 +1930,12 @@ public class MainActivity extends Activity {
         if (!shortPage) {
             scanQueue.add(new ScanTask(folderId, page + 1));
         }
-        statusView.setText("扫描中：已找到 " + found.size() + " 首");
         scanPages++;
+        updateScanStatus();
+        if (scanPages == 1 || scanPages % 250 == 0) {
+            Diag.log(this, "scan progress pages=" + scanPages + " folders=" + seenFolders.size()
+                    + " found=" + found.size() + " queue=" + scanQueue.size() + " inflight=" + inFlight);
+        }
         long pageCost = android.os.SystemClock.uptimeMillis() - pageStart;
         if (Diag.verbose(this) || pageCost >= 20) {
             Diag.log(this, "scanPage f=" + folderId + " p=" + page
@@ -1565,13 +1972,13 @@ public class MainActivity extends Activity {
             scanning = false;
             scanHadError = true;
             scanQueue.clear();
-            scanButton.setEnabled(apiReady);
+            scanButton.setEnabled(apiReady || CloudAccounts.isMcloud(this));
             ScanService.stop(this);
             statusView.setText("会话失效，请重新登录");
             return;
         }
         scanHadError = true;
-        statusView.setText("扫描中：已找到 " + found.size() + " 首");
+        updateScanStatus();
         pumpSoon();
     }
 
@@ -1580,8 +1987,9 @@ public class MainActivity extends Activity {
             return;
         }
         scanning = false;
+        updateFavSyncBarVisibility();
         main.removeCallbacks(keepAlive);
-        scanButton.setEnabled(apiReady);
+        scanButton.setEnabled(apiReady || CloudAccounts.isMcloud(this));
         if (scanHadError) {
             // 有目录页失败/解析失败：旧曲库保持不动，不能用不完整结果覆盖
             try {
@@ -1785,6 +2193,7 @@ public class MainActivity extends Activity {
         }
         // 底栏歌词不必等打开播放页：切歌即从账号级缓存读当前歌的歌词（chosen_lyric / meta/<id>.lrc）
         LyricLive.ensureFromCache(this, song);
+        ensureBackgroundLyric(song);
         // 本地已有（手动下载优先，其次歌曲缓存）就直接起播，不再等 WebView 取链
         java.io.File local = AudioCache.localFile(this, song);
         if (local != null) {
@@ -1838,6 +2247,7 @@ public class MainActivity extends Activity {
                         return;
                     }
                     Diag.log(MainActivity.this, "native play ok host=" + hostOf(url));
+                    missingAutoSkips = 0;
                     fastUrlIds.add(target.id);
                     urlCache.put(target.id, url);
                     urlCacheTime.put(target.id, System.currentTimeMillis());
@@ -1851,7 +2261,17 @@ public class MainActivity extends Activity {
                     prefetchAround(target);
                     return;
                 }
-                Diag.log(MainActivity.this, "native play fail " + error + " -> webview");
+                boolean gone = error != null && error.startsWith(CloudUrlResolver.FILE_GONE_MARK);
+                Diag.log(MainActivity.this, "native play fail " + error + (gone ? " -> auto remove" : " -> webview"));
+                if (gone) {
+                    onCloudSongMissing(target, error, false);
+                    return;
+                }
+                if (CloudResolver.isMcloudContext(MainActivity.this, target.id)) {
+                    Diag.log(MainActivity.this, "mcloud play resolve fail " + error);
+                    statusView.setText("获取移动云盘播放地址失败：" + (error == null ? "未知错误" : error));
+                    return;
+                }
                 webViewFetchForPlay(token, target);
             }
         });
@@ -1865,6 +2285,7 @@ public class MainActivity extends Activity {
 
     /** WebView 兜底取链（原生接口失败或超时 2.5 秒后才用） */
     private void webViewFetchForPlay(final int token, final Song target) {
+        if (CloudResolver.isMcloudContext(this, target == null ? null : target.id)) return;
         if (apiWeb == null || isFinishing() || isDestroyed()
                 || token != playToken || nativePlaybackToken == token || urlInfoToken == token
                 || webviewFetchToken == token) {
@@ -1892,6 +2313,10 @@ public class MainActivity extends Activity {
                 urlCacheTime.remove(song.id);
                 Diag.log(MainActivity.this, "service refresh url " + song.name);
                 final int token = playToken;
+                if (song.id != null && song.id.startsWith("local:online:")) {
+                    refreshOnlineUrlFromService(song, token);
+                    return;
+                }
                 nativeResolve(song, new NativeCallback() {
                     @Override
                     public void onResult(String url, String error) {
@@ -1911,13 +2336,125 @@ public class MainActivity extends Activity {
                             PlayerService.startPlayKeepPause(MainActivity.this, url, song.name, song.id);
                             return;
                         }
-                        Diag.log(MainActivity.this, "service refresh native fail " + error + " -> webview");
+                        boolean gone = error != null && error.startsWith(CloudUrlResolver.FILE_GONE_MARK);
+                        Diag.log(MainActivity.this, "service refresh native fail " + error
+                                + (gone ? " -> auto remove/skip" : " -> webview"));
+                        if (gone) {
+                            onCloudSongMissing(song, error, true);
+                            return;
+                        }
+                        if (CloudResolver.isMcloudContext(MainActivity.this, song.id)) {
+                            Diag.log(MainActivity.this, "mcloud refresh fail " + error);
+                            statusView.setText("移动云盘取链失败，请稍后重试或重新扫描");
+                            return;
+                        }
                         // 自动重连/恢复路径不能把主页列表跳走（用户可能正在看歌）
                         playSong(song, false);
                     }
                 });
             }
         });
+    }
+
+    /**
+     * 9.19.39：在线搜索试听走主播放器后，断流续链必须重新走 OnlineSearch.resolve(track)，不能拿 local:online: id
+     * 当云盘文件去取链（13:32:47 真实日志：移动云盘请求参数不合法，导致歌播到 224853/253995 秒突然停住）。
+     */
+    private void refreshOnlineUrlFromService(final Song song, final int token) {
+        final OnlineSearch.Track track = onlinePlayingTrack;
+        if (track == null) {
+            statusView.setText("在线试听地址已失效，请返回「在线」重新点播");
+            Diag.log(this, "online refresh skipped: no track");
+            return;
+        }
+        final Context app = getApplicationContext();
+        new Thread(() -> {
+            String url = null, err = null;
+            try {
+                OnlineSearch.Resolved r = OnlineSearch.resolve(app, track);
+                if (r != null) url = r.url;
+                if (url == null || url.length() == 0) err = "没有取得新地址";
+            } catch (Throwable t) {
+                err = OnlineSearch.shortMessage(t);
+            }
+            final String fu = url, fe = err;
+            main.post(() -> {
+                if (token != playToken || pendingSong == null || pendingSong.id == null
+                        || !pendingSong.id.equals(song.id)) return;
+                if (fu != null && fu.length() > 0) {
+                    Diag.log(MainActivity.this, "online refresh ok host=" + hostOf(fu));
+                    statusView.setText("在线试听：" + displayName(song));
+                    PlayerService.startPlayKeepPause(MainActivity.this, fu, song.name, song.id);
+                } else {
+                    Diag.log(MainActivity.this, "online refresh fail " + fe);
+                    statusView.setText("在线试听续链失败：" + (fe == null ? "未知错误" : fe));
+                }
+            });
+        }, "online-refresh").start();
+    }
+
+    /**
+     * 9.19.16：用户在天翼云盘里删掉/移走了文件（接口明确返回不存在）时，本机不再死磕这条失效记录：
+     *  - 从当前曲库移除该 id，清直链缓存并刷新列表；不写收藏墓碑，文件以后移回/恢复仍能被扫描重新发现；
+     *  - 正在播放/断流重连时遇到，自动试下一首；每分钟最多自动跳 5 首，避免一批失效条目把接口打爆；
+     *  - 手动点一条已失效的歌：只移除并 Toast 提示，不自动连播。
+     * 注意：只有接口明确说“找不到文件”才走这里；网络超时/会话失效/403 等仍走原重试或提示逻辑。
+     */
+    private void onCloudSongMissing(final Song song, String detail, boolean fromService) {
+        if (song == null || song.id == null || song.id.length() == 0) return;
+        Song nextAfter = null;
+        if (fromService) {
+            try {
+                nextAfter = nextSongForMode(song);
+            } catch (Throwable ignored) {
+            }
+        }
+        boolean removed = false;
+        for (int i = all.size() - 1; i >= 0; i--) {
+            Song s = all.get(i);
+            if (s != null && song.id.equals(s.id)) {
+                all.remove(i);
+                removed = true;
+            }
+        }
+        allIds.remove(song.id);
+        urlCache.remove(song.id);
+        urlCacheTime.remove(song.id);
+        fastUrlIds.remove(song.id);
+        if (pendingSong == song) pendingSong = null;
+        if (removed) {
+            Diag.log(this, "cloud song gone -> remove from library id=" + song.id
+                    + " name=" + song.name + " fromService=" + fromService + " detail=" + detail);
+            try { rememberScanOrder(); } catch (Throwable ignored) {
+            }
+            invalidateGroupTokens();
+            saveLibrary();
+            applyFilter();
+            refreshDownloadStates();
+            updateLibraryStatus();
+            Toast.makeText(this, "云盘里已找不到《" + displayName(song) + "》，已自动从曲库移除",
+                    Toast.LENGTH_LONG).show();
+        } else {
+            Diag.log(this, "cloud song gone (not in library) id=" + song.id + " detail=" + detail);
+        }
+        if (fromService && removed) {
+            long now = System.currentTimeMillis();
+            if (now - missingAutoSkipWindowAt > 60000L) {
+                missingAutoSkipWindowAt = now;
+                missingAutoSkips = 0;
+            }
+            if (nextAfter != null && !song.id.equals(nextAfter.id)
+                    && songById(nextAfter.id) != null && missingAutoSkips < 5) {
+                missingAutoSkips++;
+                final Song next = nextAfter;
+                Diag.log(this, "cloud song gone -> auto next " + next.name + " skip#" + missingAutoSkips);
+                main.postDelayed(() -> {
+                    if (!isFinishing() && !isDestroyed()) playSong(next, false);
+                }, 350L);
+            } else {
+                Diag.log(this, "cloud song gone -> no auto next (budget=" + missingAutoSkips + ")");
+            }
+        }
     }
 
     private void onInfo(String id, String body) {
@@ -2108,14 +2645,227 @@ public class MainActivity extends Activity {
 
     /** 状态栏数量：本地页显示曲库总数；“我喜欢的”页显示喜欢的显示行数（同名合并后 17 首）。 */
     private String libraryCountLabel() {
+        if (tabIndex == 2) {
+            if (onlineSearching) {
+                return "在线搜索中…";
+            }
+            return "在线搜索" + (onlineHasResult ? " · " + onlineTracks.size() + " 条" : "");
+        }
+        if (tabIndex == 3) {
+            if (currentQuery().length() > 0) {
+                return "本地音乐 · 匹配 " + deviceSongs.size() + " / 共 " + deviceTotalCount + " 首";
+            }
+            return "本地音乐 · " + deviceSongs.size() + " 首";
+        }
         return favOnly ? "我喜欢的 " + totalFav + " 首" : "曲库 " + visibleCount() + " 首";
     }
 
     private void updateLibraryStatus() {
-        if (statusView == null || scanning) {
+        if (statusView == null) {
+            return;
+        }
+        updateFavSyncBarVisibility();
+        updateFavSyncBar();
+        if (scanning || shouldShowSyncBar()) {
             return;
         }
         statusView.setText(libraryCountLabel());
+    }
+
+    // ---- 收藏页同步状态行 + 手动同步按钮（不改变 FavoritesSync 合并逻辑） ----
+
+    private LinearLayout buildFavSyncBar() {
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setPadding(dp(8), dp(3), dp(8), dp(3));
+
+        LinearLayout col = new LinearLayout(this);
+        col.setOrientation(LinearLayout.VERTICAL);
+        favSyncTitle = new TextView(this);
+        favSyncTitle.setTextSize(12);
+        favSyncTitle.setTextColor(ThemeKit.sub(this));
+        favSyncTitle.setSingleLine(true);
+        favSyncTitle.setEllipsize(TextUtils.TruncateAt.END);
+        col.addView(favSyncTitle, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+        favSyncSub = new TextView(this);
+        favSyncSub.setTextSize(11);
+        favSyncSub.setTextColor(ThemeKit.dim(this));
+        favSyncSub.setSingleLine(true);
+        favSyncSub.setEllipsize(TextUtils.TruncateAt.END);
+        LinearLayout.LayoutParams subLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        subLp.topMargin = dp(1);
+        col.addView(favSyncSub, subLp);
+        row.addView(col, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+
+        favSyncBtn = new TextView(this);
+        favSyncBtn.setText("同步");
+        favSyncBtn.setTextSize(12);
+        favSyncBtn.setTextColor(ThemeKit.accent(this));
+        favSyncBtn.setGravity(Gravity.CENTER);
+        favSyncBtn.setSingleLine(true);
+        favSyncBtn.setMinHeight(dp(28));
+        favSyncBtn.setPadding(dp(10), dp(4), dp(10), dp(4));
+        favSyncBtn.setBackground(Glass.pill(this, false));
+        favSyncBtn.setContentDescription("同步收藏");
+        favSyncBtn.setOnClickListener(v -> onFavSyncClick());
+        LinearLayout.LayoutParams btnLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        btnLp.leftMargin = dp(6);
+        row.addView(favSyncBtn, btnLp);
+        row.setVisibility(View.GONE);
+        return row;
+    }
+
+    /** 云盘音乐 / 我喜欢的 两页顶部都显示同步状态行+小按钮；扫描中让位给扫描进度。 */
+    private boolean shouldShowSyncBar() {
+        return !scanning && (tabIndex == 0 || tabIndex == 1);
+    }
+
+    private void updateFavSyncBarVisibility() {
+        boolean show = shouldShowSyncBar();
+        if (favSyncBar != null) {
+            favSyncBar.setVisibility(show ? View.VISIBLE : View.GONE);
+        }
+        if (statusView != null) {
+            statusView.setVisibility(show ? View.GONE : View.VISIBLE);
+        }
+    }
+
+    private void updateFavSyncBar() {
+        if (favSyncTitle == null || favSyncSub == null || favSyncBtn == null) {
+            return;
+        }
+        boolean running = FavoritesSync.isRunning();
+        long attempt = FavoritesSync.lastAttemptAt();
+        long success = FavoritesSync.lastSuccessAt();
+        long last = success;
+        if (last <= 0) {
+            try {
+                last = getSharedPreferences("favorites_sync", MODE_PRIVATE).getLong("lastSyncAt", 0L);
+            } catch (Throwable ignored) {
+            }
+        }
+        boolean failed = !running && attempt > 0 && attempt > success
+                && FavoritesSync.lastMessage() != null && FavoritesSync.lastMessage().length() > 0;
+        boolean dirty = false;
+        try {
+            dirty = getSharedPreferences("favorites_sync", MODE_PRIVATE).getBoolean("dirty", false);
+        } catch (Throwable ignored) {
+        }
+        String state;
+        if (running) {
+            state = "同步中…";
+        } else if (failed) {
+            state = "自动同步未生效";
+        } else if (dirty) {
+            state = "待同步…";
+        } else {
+            state = "自动同步";
+        }
+        String title;
+        if (tabIndex == 1) {
+            title = totalFavRaw + " 条收藏 · 合并后 " + favMergedCount + " 首 · " + state;
+        } else {
+            title = "曲库 " + localMergedCount + " 首 · " + state;
+        }
+        String time = last > 0
+                ? android.text.format.DateFormat.format("HH:mm", last).toString() : "";
+        String sub;
+        if (running) {
+            sub = time.length() > 0 ? "正在核对云端名单… · 上次成功 " + time : "正在核对云端名单…";
+        } else if (failed) {
+            sub = time.length() > 0 ? "上次成功 " + time + " · 点右侧同步重试" : "点右侧同步重试";
+        } else if (dirty) {
+            sub = time.length() > 0 ? "上次成功 " + time : "等待自动同步";
+        } else {
+            sub = time.length() > 0 ? "上次成功 " + time : "等待首次同步";
+        }
+        String btn = running ? "同步中…" : "同步";
+        if (!title.equals(favSyncTitleShown)) {
+            favSyncTitleShown = title;
+            favSyncTitle.setText(title);
+        }
+        if (!sub.equals(favSyncSubShown)) {
+            favSyncSubShown = sub;
+            favSyncSub.setText(sub);
+        }
+        if (!btn.equals(favSyncBtnShown)) {
+            favSyncBtnShown = btn;
+            favSyncBtn.setText(btn);
+        }
+        if (favSyncBtn.isEnabled() == running) {
+            favSyncBtn.setEnabled(!running);
+            favSyncBtn.setAlpha(running ? 0.55f : 1f);
+        }
+    }
+
+    private void onFavSyncClick() {
+        if (FavoritesSync.isRunning()) {
+            Toast.makeText(this, "正在同步，请稍候…", Toast.LENGTH_SHORT).show();
+            updateFavSyncBar();
+            return;
+        }
+        Diag.log(this, "fav manual button click");
+        Toast.makeText(this, "正在同步云端数据…", Toast.LENGTH_SHORT).show();
+        FavoritesSync.requestManual(this, (ok, message) -> {
+            if (isFinishing() || isDestroyed()) {
+                return;
+            }
+            updateFavSyncBar();
+            Toast.makeText(MainActivity.this, message,
+                    ok ? Toast.LENGTH_SHORT : Toast.LENGTH_LONG).show();
+        });
+        main.postDelayed(this::updateFavSyncBar, 30L);
+    }
+
+    private void startFavSyncTimers() {
+        main.removeCallbacks(favSyncUiTick);
+        main.removeCallbacks(favSyncPeriodicTick);
+        favSyncTickFirst = true;
+        main.postDelayed(favSyncUiTick, 300L);
+        main.postDelayed(favSyncPeriodicTick, 4000L);
+        updateFavSyncBar();
+    }
+
+    private void stopFavSyncTimers() {
+        main.removeCallbacks(favSyncUiTick);
+        main.removeCallbacks(favSyncPeriodicTick);
+    }
+
+    /** 前台/回前台自动核对云端名单（补齐其它端改动）；runner/dirty/20s 内已尝试则跳过，避免重复上传。 */
+    private void maybeRequestAutomaticFavoritesSync(String reason) {
+        if (!resumed || scanning || FavoritesSync.isRunning()) {
+            return;
+        }
+        if (CloudAccounts.isMcloud(this)) {
+            // 自动核对（其它端改了收藏）也要走当前 provider；之前误检查天翼 Cookie，移动模式回前台永远不自动同步。
+            if (!McloudClient.hasAuth(this)) return;
+        } else {
+            String cookie = CloudDrive.cloudCookie();
+            if (cookie == null || cookie.length() == 0) return;
+        }
+        long now = System.currentTimeMillis();
+        if (lastFavAutoRequestAt > 0 && now - lastFavAutoRequestAt < 20000L) {
+            return;
+        }
+        long lastAttempt = FavoritesSync.lastAttemptAt();
+        if (lastAttempt > 0 && now - lastAttempt < 20000L) {
+            return;
+        }
+        boolean dirty = false;
+        try {
+            dirty = getSharedPreferences("favorites_sync", MODE_PRIVATE).getBoolean("dirty", false);
+        } catch (Throwable ignored) {
+        }
+        if (dirty) {
+            return;
+        }
+        lastFavAutoRequestAt = now;
+        Diag.log(this, "fav auto sync request reason=" + reason);
+        FavoritesSync.requestSync(this);
     }
 
     /** 同名歌曲体积差小于 0.5MB 视为同一版本（例如 28.1MB 与 27.9MB、两个 7.2MB）。 */
@@ -2127,6 +2877,10 @@ public class MainActivity extends Activity {
         /** 本地列表最终顺序：同名（含不同大小版本）保证相邻，组内按体积从大到小。 */
         final java.util.ArrayList<Integer> localOrder = new java.util.ArrayList<>();
         final java.util.HashSet<Integer> fav = new java.util.HashSet<>();
+        /** 代表行 idx → 该显示组内所有已收藏成员的 max addedAt（收藏排序用，跨端一致）。 */
+        final java.util.HashMap<Integer, Long> favTime = new java.util.HashMap<>();
+        /** 收藏原始条数（合并前）；用于收藏页同步状态行「X 条收藏 · 合并后 Y 首」。 */
+        int favRawCount;
     }
 
     /** id → 当前显示分组 token；用于“当前歌是否属于同一显示组”、定位隐藏重复版本等。 */
@@ -2206,9 +2960,14 @@ public class MainActivity extends Activity {
         int n = all.size();
         android.content.SharedPreferences favSp = getSharedPreferences("favorite", MODE_PRIVATE);
         boolean[] fav = new boolean[n];
+        int favRaw = 0;
         for (int i = 0; i < n; i++) {
             fav[i] = isFavoriteFast(favSp, all.get(i));
+            if (fav[i]) {
+                favRaw++;
+            }
         }
+        plan.favRawCount = favRaw;
         if (!organize && !mergeSameName) {
             for (int i = 0; i < n; i++) {
                 Song song = all.get(i);
@@ -2219,6 +2978,7 @@ public class MainActivity extends Activity {
                     plan.fav.add(i);
                 }
             }
+            fillGroupPlanFavTimes(plan, fav, n);
             fillLocalOrder(plan);
             return plan;
         }
@@ -2309,15 +3069,58 @@ public class MainActivity extends Activity {
             }
             if (fav[i]) {
                 Integer currentFav = bestFav.get(token);
-                if (currentFav == null || song.size > all.get(currentFav).size) {
+                if (currentFav == null || betterFavVersion(song, all.get(currentFav))) {
                     bestFav.put(token, i);
                 }
             }
         }
         plan.local.addAll(bestLocal.values());
         plan.fav.addAll(bestFav.values());
+        fillGroupPlanFavTimes(plan, fav, n);
         fillLocalOrder(plan);
         return plan;
+    }
+
+    /** 收藏组代表：size 大的优先；size 相同取 song.id 字符串较小者（id 缺失才用 name 字典序较小）。 */
+    private static boolean betterFavVersion(Song a, Song b) {
+        if (b == null) return true;
+        if (a == null) return false;
+        if (a.size != b.size) return a.size > b.size;
+        boolean ai = a.id != null && a.id.length() > 0;
+        boolean bi = b.id != null && b.id.length() > 0;
+        if (ai && bi) {
+            int c = a.id.compareTo(b.id);
+            if (c != 0) return c < 0;
+        } else if (ai != bi) {
+            return ai;
+        }
+        String an = a.name == null ? "" : a.name;
+        String bn = b.name == null ? "" : b.name;
+        return an.compareTo(bn) < 0;
+    }
+
+    /**
+     * 收藏排序取「显示组内全部已收藏成员的 max addedAt」——不取代表歌自己的时间。
+     * 同步合并仍然按每个成员的 addedAt 事件时间，不变；这里只影响「我喜欢的」显示排序。
+     */
+    private void fillGroupPlanFavTimes(GroupPlan plan, boolean[] fav, int n) {
+        java.util.HashMap<String, Long> maxByToken = new java.util.HashMap<>();
+        for (int i = 0; i < n; i++) {
+            if (!fav[i] || all.get(i) == null) continue;
+            String token = groupTokens.get(tokenKey(all.get(i), i));
+            if (token == null) continue;
+            long t = Favorite.timeOf(this, all.get(i));
+            Long old = maxByToken.get(token);
+            if (old == null || t > old) {
+                maxByToken.put(token, t);
+            }
+        }
+        for (Integer rep : plan.fav) {
+            if (rep == null || rep < 0 || rep >= n || all.get(rep) == null) continue;
+            String token = groupTokens.get(tokenKey(all.get(rep), rep));
+            Long t = token == null ? null : maxByToken.get(token);
+            plan.favTime.put(rep, t == null ? Favorite.timeOf(this, all.get(rep)) : t);
+        }
     }
 
     /**
@@ -2482,6 +3285,9 @@ public class MainActivity extends Activity {
         mergeSnapshot = mergeSameName;
         favoriteRevision = Favorite.revision();
         GroupPlan plan = buildGroupPlan(organize, mergeSameName);
+        totalFavRaw = plan.favRawCount;
+        favMergedCount = plan.fav.size();
+        localMergedCount = plan.localOrder.size();
         String query = currentQuery();
         boolean searching = query.length() > 0;
         boolean queryChanged = !query.equals(lastFilterQuery);
@@ -2628,8 +3434,10 @@ public class MainActivity extends Activity {
                 continue;
             }
             if (favoritesOnly) {
-                // 「我喜欢的」按收藏时间倒序，先全收下来最后再排（分页只截前 shownLimit 首）
-                favHits.add(new FavHit(song, Favorite.timeOf(this, song), i));
+                // 「我喜欢的」按显示组的收藏时间倒序（组内已收藏成员的 max addedAt），先全收最后再排
+                Long groupTime = plan.favTime.get(i);
+                long favTime = groupTime == null ? Favorite.timeOf(this, song) : groupTime;
+                favHits.add(new FavHit(song, favTime, i, songTitleKey(song)));
                 count++;
                 continue;
             }
@@ -2647,16 +3455,23 @@ public class MainActivity extends Activity {
         return count;
     }
 
-    /** 收藏排序：有时间戳的按时间新→旧；老数据（时间戳 0）按曲库顺序倒序垫在后面。 */
+    /**
+     * 收藏排序（三方统一 spec，2026-12-20）：
+     * 组时间 ts 新→旧，ts=0 全部垫后；同 ts 按 UTF-16 code unit 降序依次比较
+     * 代表行 song.id 字符串 → 代表行 rawName → size → titleKey；index 只作最后兜底。
+     * 不使用 locale、不受本地 sortMode 影响。
+     */
     private static final class FavHit {
         final Song song;
         final long time;
         final int index;
+        final String titleKey;
 
-        FavHit(Song song, long time, int index) {
+        FavHit(Song song, long time, int index, String titleKey) {
             this.song = song;
             this.time = time;
             this.index = index;
+            this.titleKey = titleKey == null ? "" : titleKey;
         }
     }
 
@@ -2671,7 +3486,21 @@ public class MainActivity extends Activity {
             if (aHas && a.time != b.time) {
                 return a.time > b.time ? -1 : 1;
             }
-            // 都没有时间戳：曲库顺序倒过来，看起来就是「倒序」
+            // 同 ts（含都为 0）：跨设备稳定键，UTF-16 code unit 降序。
+            String ai = a.song.id == null ? "" : a.song.id;
+            String bi = b.song.id == null ? "" : b.song.id;
+            int c = bi.compareTo(ai);
+            if (c != 0) return c;
+            String an = a.song.name == null ? "" : a.song.name;
+            String bn = b.song.name == null ? "" : b.song.name;
+            c = bn.compareTo(an);
+            if (c != 0) return c;
+            if (a.song.size != b.song.size) {
+                return a.song.size > b.song.size ? -1 : 1;
+            }
+            c = b.titleKey.compareTo(a.titleKey);
+            if (c != 0) return c;
+            // 所有稳定键都相同才退回本地 index；只用于完全同名同大小的兜底。
             if (a.index == b.index) {
                 return 0;
             }
@@ -2680,7 +3509,7 @@ public class MainActivity extends Activity {
     };
 
     private File libraryFile() {
-        return new File(getFilesDir(), "library.json");
+        return AccountScope.libraryFile(this);
     }
 
     private void loadLibrary() {
@@ -2757,7 +3586,7 @@ public class MainActivity extends Activity {
             // 同步线程（DeletedSync）和主页都会读写 library.json：统一用 Favorite.STATE_LOCK，
             // 并写临时文件 + fsync + rename，避免截断写/旧快照覆盖新恢复。
             synchronized (Favorite.STATE_LOCK) {
-                File tmp = new File(getFilesDir(), "library.json.save.tmp");
+                File tmp = new File(libraryFile().getParentFile(), "library.json.save.tmp");
                 try (FileOutputStream out = new FileOutputStream(tmp)) {
                     out.write(array.toString().getBytes("UTF-8"));
                     out.getFD().sync();
@@ -2866,6 +3695,17 @@ public class MainActivity extends Activity {
             dlWeb.destroy();
             dlWeb = null;
         }
+        if (gdSignWeb != null) {
+            GdSigner.detach(gdSignWeb);
+            gdSignWeb.destroy();
+            gdSignWeb = null;
+        }
+        if (lxWeb != null) {
+            LxRuntime.detach(lxWeb);
+            lxWeb.removeJavascriptInterface("AndroidLx");
+            lxWeb.destroy();
+            lxWeb = null;
+        }
         super.onDestroy();
     }
 
@@ -2875,6 +3715,28 @@ public class MainActivity extends Activity {
 
     public Song currentSongPublic() {
         return pendingSong;
+    }
+
+    /** 当前账号的云盘曲库是否仍包含这个 id（设备歌词→账号层镜像同步前判断用）。 */
+    public boolean inCloudLibrary(String id) {
+        if (id == null || id.length() == 0) return false;
+        for (int i = 0; i < all.size(); i++) {
+            Song s = all.get(i);
+            if (s != null && id.equals(s.id)) return true;
+        }
+        return false;
+    }
+
+    /** 「已下载」管理页（设置里进入）的播放/配歌词入口：让本地播放走主页同一套队列与歌词层。 */
+    public void playDeviceSongPublic(Song song, boolean openLyric) {
+        if (song == null) return;
+        shown = deviceSongs;
+        playSong(song, false);
+        if (openLyric) {
+            startActivity(new Intent(this, LyricSearchActivity.class));
+        } else {
+            openPlayer();
+        }
     }
 
     public void playPrevPublic() {
@@ -3017,6 +3879,8 @@ public class MainActivity extends Activity {
     @Override
     protected void onPause() {
         resumed = false;
+        stopCloudFolderTimers();
+        stopFavSyncTimers();
         Downloads.removeListener(downloadsListener);
         if (playRx) {
             unregisterReceiver(playReceiver);
@@ -3035,6 +3899,7 @@ public class MainActivity extends Activity {
     @Override
     protected void onStop() {
         super.onStop();
+        OnlinePreview.stop();
         if (scanning) {
             if (apiWeb != null) { apiWeb.resumeTimers(); }
             if (apiWeb != null) {
@@ -3044,8 +3909,20 @@ public class MainActivity extends Activity {
     }
 
     private boolean needLogin() {
+        if (CloudAccounts.isMcloud(this)) return !McloudClient.hasAuth(this);
         String cookie = CookieManager.getInstance().getCookie("https://cloud.189.cn");
         return cookie == null || cookie.length() == 0;
+    }
+
+    /**
+     * 9.19.33：右上角“登录”只在未登录时显示。
+     * 之前已登录仍显示，点它进 LoginActivity 后检测到已登录又自动回主页，看起来像没用还退回主页。
+     */
+    private void updateReloginVisibility() {
+        if (relogin == null) return;
+        boolean loggedIn = CloudAccounts.isMcloud(this)
+                ? McloudClient.hasAuth(this) : CloudAccounts.hasTianyiLogin();
+        relogin.setVisibility(loggedIn ? View.GONE : View.VISIBLE);
     }
 
     /**
@@ -3116,10 +3993,193 @@ public class MainActivity extends Activity {
         return super.dispatchTouchEvent(ev);
     }
 
+    // ---- B：上传后三端互见；前台只轻量 list /云盘音乐，按 fileId 合并进本地账号库 ----
+
+    private void startCloudFolderTimers() {
+        main.removeCallbacks(cloudFolderTick);
+        main.removeCallbacks(cloudFolderSyncWatch);
+        cloudFolderLastFavSyncAt = FavoritesSync.lastSuccessAt();
+        main.postDelayed(cloudFolderTick, 700L);
+        main.postDelayed(cloudFolderSyncWatch, 2000L);
+    }
+
+    private void stopCloudFolderTimers() {
+        main.removeCallbacks(cloudFolderTick);
+        main.removeCallbacks(cloudFolderSyncWatch);
+    }
+
+    private void requestCloudFolderRefresh() {
+        if (!resumed || scanning || cloudFolderRefreshBusy) return;
+        if (CloudAccounts.isMcloud(this)) return; // 天翼目录刷新不参与移动云盘账号
+        if (System.currentTimeMillis() < cloudFolderBackoffUntil) return;
+        String cookie = CloudDrive.cloudCookie();
+        if (cookie == null || cookie.length() == 0) return;
+        cloudFolderRefreshBusy = true;
+        final Context app = getApplicationContext();
+        new Thread(() -> {
+            try {
+                String folderId = CloudDrive.findMusicFolder(app);
+                if (folderId == null || folderId.length() == 0) {
+                    Diag.log(app, "cloud folder refresh skip no-folder");
+                    cloudFolderRefreshBusy = false;
+                    noteCloudFolderFailure();
+                    return;
+                }
+                final String fid = folderId;
+                final ArrayList<CloudDrive.Entry> entries = CloudDrive.listFolder(app, folderId);
+                cloudFolderFailStreak = 0;
+                cloudFolderBackoffUntil = 0L;
+                // 9.19.16：和上次见到的 /云盘音乐 音频 id 对比；消失的 id 先逐一核实：
+                //  - 文件还在（只是被移到别的目录/改名）：全盘模式下保留，不误删；
+                //  - 接口明确说文件不存在（用户删除/移到回收站）：从曲库移除，不再反复取链。
+                LinkedHashSet<String> nowIds = new LinkedHashSet<>();
+                for (CloudDrive.Entry e : entries) {
+                    if (e != null && !e.folder && e.id != null && e.id.length() > 0
+                            && CloudDrive.isAudioFileName(e.name)) {
+                        nowIds.add(e.id);
+                    }
+                }
+                String prevRaw = getSharedPreferences("ui", MODE_PRIVATE).getString(PREF_CLOUD_FOLDER_SEEN, "");
+                ArrayList<String> gone = new ArrayList<>();
+                if (prevRaw != null && prevRaw.length() > 0) {
+                    int checked = 0;
+                    for (String oldId : prevRaw.split(",")) {
+                        String id = oldId == null ? "" : oldId.trim();
+                        if (id.length() == 0 || nowIds.contains(id)) continue;
+                        if (checked >= 40) break;
+                        checked++;
+                        try {
+                            CloudUrlResolver.resolve(app, id);
+                        } catch (Throwable t) {
+                            if (CloudUrlResolver.isFileGone(t)) gone.add(id);
+                        }
+                    }
+                }
+                final ArrayList<String> confirmedGone = gone;
+                final String nowCsv = joinIds(nowIds);
+                main.post(() -> {
+                    cloudFolderRefreshBusy = false;
+                    if (isFinishing() || isDestroyed()) return;
+                    if (scanning) {
+                        Diag.log(MainActivity.this, "cloud folder refresh skip scanning");
+                        return;
+                    }
+                    applyCloudFolderEntries(fid, entries, confirmedGone, nowCsv);
+                });
+            } catch (Throwable t) {
+                Diag.log(app, "cloud folder refresh fail " + t.getClass().getSimpleName()
+                        + (t.getMessage() == null ? "" : " " + t.getMessage()));
+                cloudFolderRefreshBusy = false;
+                noteCloudFolderFailure();
+            }
+        }, "cloud-folder-refresh").start();
+    }
+
+    /** 失败退避：首次仍等下一轮 20s；连续失败 40s、80s、160s、最长 5 分钟后再试。 */
+    private void noteCloudFolderFailure() {
+        cloudFolderFailStreak = Math.min(8, cloudFolderFailStreak + 1);
+        long delay = 20000L << Math.min(4, cloudFolderFailStreak - 1);
+        if (delay > 300000L) delay = 300000L;
+        cloudFolderBackoffUntil = System.currentTimeMillis() + delay;
+        Diag.log(getApplicationContext(), "cloud folder refresh backoff streak=" + cloudFolderFailStreak
+                + " nextMs=" + delay);
+    }
+
+    private static String joinIds(java.util.Collection<String> ids) {
+        StringBuilder sb = new StringBuilder();
+        if (ids != null) {
+            for (String id : ids) {
+                if (id == null || id.length() == 0) continue;
+                if (sb.length() > 0) sb.append(',');
+                sb.append(id);
+            }
+        }
+        return sb.toString();
+    }
+
+    private void applyCloudFolderEntries(String folderId, ArrayList<CloudDrive.Entry> entries,
+                                         java.util.Collection<String> confirmedGone, String nowIdsCsv) {
+        if (folderId == null || entries == null) return;
+        if (nowIdsCsv != null) {
+            getSharedPreferences("ui", MODE_PRIVATE).edit().putString(PREF_CLOUD_FOLDER_SEEN, nowIdsCsv).apply();
+        }
+        boolean prune = folderId.equals(CloudDrive.scanRootId(this));
+        HashMap<String, Song> byId = new HashMap<>();
+        for (Song s : all) {
+            if (s != null && s.id != null) byId.put(s.id, s);
+        }
+        LinkedHashMap<String, CloudDrive.Entry> audio = new LinkedHashMap<>();
+        for (CloudDrive.Entry e : entries) {
+            if (e == null || e.folder || e.id == null || e.id.length() == 0) continue;
+            if (!CloudDrive.isAudioFileName(e.name)) continue;
+            audio.put(e.id, e);
+        }
+        int added = 0, updated = 0, removed = 0;
+        for (CloudDrive.Entry e : audio.values()) {
+            Song cur = byId.get(e.id);
+            if (cur != null) {
+                long size = e.size > 0 ? e.size : cur.size;
+                Song probe = new Song(cur.id, e.name, size);
+                NameFix.apply(probe);
+                if (!probe.name.equals(cur.name) || size != cur.size) {
+                    cur.name = probe.name;
+                    cur.size = size;
+                    updated++;
+                }
+                continue;
+            }
+            if (e.size < MIN_SONG || e.size > MAX_SONG) continue;
+            if (Deleted.contains(e.id, e.name, e.size)) continue;
+            Song s = new Song(e.id, e.name, e.size);
+            NameFix.apply(s);
+            all.add(s);
+            allIds.add(s.id);
+            added++;
+        }
+        // 9.19.18 修复：不再用“/云盘音乐 顶层列表差集”直接清库——扫描是递归的，子目录歌曲会被误删。
+        // 无论全盘还是单目录模式，都只移除“上次见过、这次消失、且接口明确确认已不存在”的条目；
+        // 被移到其它目录但还存在的文件保留。删除确认只认 confirmedGone。
+        if (confirmedGone != null && !confirmedGone.isEmpty()) {
+            for (int i = all.size() - 1; i >= 0; i--) {
+                Song s = all.get(i);
+                if (s != null && s.id != null && confirmedGone.contains(s.id) && !audio.containsKey(s.id)) {
+                    all.remove(i);
+                    allIds.remove(s.id);
+                    urlCache.remove(s.id);
+                    urlCacheTime.remove(s.id);
+                    fastUrlIds.remove(s.id);
+                    removed++;
+                }
+            }
+        }
+        if (added + updated + removed == 0) {
+            return;
+        }
+        rememberScanOrder();
+        java.util.Comparator<Song> cmp = sortComparator();
+        if (cmp != null) java.util.Collections.sort(all, cmp);
+        Favorite.migrateLegacy(this, all);
+        invalidateGroupTokens();
+        saveLibrary();
+        applyFilter();
+        refreshDownloadStates();
+        updateLibraryStatus();
+        Diag.log(this, "cloud folder refresh added=" + added + " updated=" + updated + " removed=" + removed
+                + " prune=" + prune + " verifiedGone=" + (confirmedGone == null ? 0 : confirmedGone.size())
+                + " total=" + all.size());
+        if (added > 0 && resumed) {
+            Toast.makeText(MainActivity.this, "云盘音乐新增 " + added + " 首",
+                    Toast.LENGTH_SHORT).show();
+        }
+    }
+
     @Override
     protected void onResume() {
         super.onResume();
         resumed = true;
+        updateReloginVisibility();
+        startCloudFolderTimers();
+        startFavSyncTimers();
         // 从播放页/设置页返回时页面可能被重绑，先校正当前 ListView 引用
         syncPageRefs();
         Downloads.addListener(downloadsListener);
@@ -3156,7 +4216,7 @@ public class MainActivity extends Activity {
         }
         if (scanning) {
             if (apiWeb != null) { apiWeb.resumeTimers(); }
-            statusView.setText("扫描中：已找到 " + found.size() + " 首");
+            updateScanStatus();
             return;
         }
         // 从播放页/设置页返回时不重读曲库、不重排列表：只有曲库为空、自动整理或合并同名开关变了、
@@ -3172,6 +4232,17 @@ public class MainActivity extends Activity {
         // 从播放页回来时，缓存/下载状态可能变了（下载完成、刚缓存完），行左侧对号要跟着刷新
         refreshDownloadStates();
         updateLibraryStatus();
+        refreshOnlineLabels();
+        if (tabIndex == 2 && onlineAdapter != null) onlineAdapter.notifyDataSetChanged();
+        if (tabIndex == 3) refreshDeviceViews();
+        if (rescanAfterResume) {
+            rescanAfterResume = false;
+            if (apiReady && !scanning) {
+                startScan();
+            } else {
+                statusView.setText("整理完成：云盘页面就绪后请点「扫描」");
+            }
+        }
         consumeReturnLocate();
         if (getSharedPreferences("favorites_sync", MODE_PRIVATE).getBoolean("dirty", false)) {
             FavoritesSync.scheduleSync(this);
@@ -3255,7 +4326,7 @@ private void resumeFromPrefs() {
 
     private void showSortDialog() {
         String[] items = new String[]{"默认（扫描顺序）", "按歌名（拼音）", "按歌手", "按文件大小"};
-        new android.app.AlertDialog.Builder(this)
+        ThemeKit.dialog(this)
                 .setTitle("排序方式")
                 .setSingleChoiceItems(items, sortMode, (dialog, which) -> {
                     sortMode = which;
@@ -3678,7 +4749,7 @@ private void resumeFromPrefs() {
                         final int got = fetched;
                         final int at = checked;
                         main.post(() -> {
-                            if (!scanning && statusView != null) {
+                            if (!scanning && statusView != null && tabIndex != 3) {
                                 statusView.setText("封面补齐 " + got + " 张（已检查 " + at + "/" + total + "）");
                             }
                         });
@@ -3687,7 +4758,11 @@ private void resumeFromPrefs() {
                 final int got = fetched;
                 main.post(() -> {
                     if (!scanning && statusView != null) {
-                        statusView.setText(libraryCountLabel() + " · 本次新补封面 " + got + " 张");
+                        if (tabIndex == 3) {
+                            statusView.setText(libraryCountLabel());
+                        } else {
+                            statusView.setText(libraryCountLabel() + " · 本次新补封面 " + got + " 张");
+                        }
                     }
                 });
             } catch (Exception ignored) {
@@ -3803,6 +4878,11 @@ private void resumeFromPrefs() {
      * 这里每次从当前 ViewPager2 的 RecyclerView 子页面动态找当前/相邻标签页的 ListView 和空视图。
      */
     private View findPageForTab(boolean fav) {
+        return findPageForIndex(fav ? 1 : 0);
+    }
+
+    /** 虚拟页取模 TAB_COUNT 后，找到指定标签当前/相邻的页面根。 */
+    private View findPageForIndex(int tab) {
         if (pager == null) {
             return null;
         }
@@ -3819,7 +4899,7 @@ private void resumeFromPrefs() {
             if (pos == RecyclerView.NO_POSITION) {
                 continue;
             }
-            if (((pos & 1) == 1) != fav) {
+            if (((pos % TAB_COUNT) + TAB_COUNT) % TAB_COUNT != tab) {
                 continue;
             }
             if (pos == current) {
@@ -4030,6 +5110,1193 @@ private void resumeFromPrefs() {
         return page;
     }
 
+    // ------------------------------------------------------------------
+    // 第二版：第三「在线」标签（搜索、上传、连接状态）
+    // ------------------------------------------------------------------
+
+    private String currentQueryRaw() {
+        if (searchBox == null || searchBox.getText() == null) return "";
+        return searchBox.getText().toString().trim();
+    }
+
+    private void hideSearchKeyboard() {
+        try {
+            android.view.inputmethod.InputMethodManager imm =
+                    (android.view.inputmethod.InputMethodManager) getSystemService(INPUT_METHOD_SERVICE);
+            if (imm != null && searchBox != null) {
+                imm.hideSoftInputFromWindow(searchBox.getWindowToken(), 0);
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private void updateSearchHintForTab() {
+        if (searchBox == null) return;
+        searchBox.setHint(tabIndex == 2 ? "在线搜索：歌名 / 歌手（回车搜索）"
+                : (tabIndex == 3 ? "搜索本地音乐（下载 / 本机导入）" : "搜索"));
+    }
+
+    private String onlineTopText() {
+        if (!OnlineSearch.enabled(this)) {
+            return "在线搜索未开启 · 到 设置 → 在线搜索 打开";
+        }
+        ArrayList<OnlineSearch.Source> sources = OnlineSearch.loadSources(this);
+        int enabled = 0;
+        StringBuilder names = new StringBuilder();
+        for (OnlineSearch.Source s : sources) {
+            if (!s.enabled) continue;
+            enabled++;
+            if (names.length() < 54) {
+                if (names.length() > 0) names.append("、");
+                names.append(s.title());
+            }
+        }
+        if (enabled == 0) {
+            return "还没有启用的在线连接 · 到 设置 → 在线搜索 → 管理连接 添加";
+        }
+        String q = currentQueryRaw();
+        if (onlineSearching) {
+            return "正在搜索「" + onlineQuery + "」…";
+        }
+        if (onlineHasResult && q.equalsIgnoreCase(onlineQuery)) {
+            return "「" + onlineQuery + "」找到 " + onlineTracks.size() + " 条"
+                    + (onlineErrors.length() > 0 ? " · 部分源失败" : "");
+        }
+        if (q.length() > 0) {
+            return "按键盘的搜索/回车键搜索「" + q + "」";
+        }
+        String n = names.toString();
+        if (enabled > 3 || n.length() >= 54) n = n + "…";
+        return "已启用 " + enabled + " 个连接：" + n;
+    }
+
+    private String onlineEmptyText() {
+        if (!OnlineSearch.enabled(this)) {
+            return "在线搜索未开启。\n到 设置 → 在线搜索 打开后，输入歌名或歌手开始。";
+        }
+        ArrayList<OnlineSearch.Source> sources = OnlineSearch.loadSources(this);
+        int enabled = 0;
+        for (OnlineSearch.Source s : sources) if (s.enabled) enabled++;
+        if (enabled == 0) {
+            return "还没有启用的在线连接。\n到 设置 → 在线搜索 → 管理连接 添加地址。";
+        }
+        if (onlineSearching) {
+            return "正在搜索「" + onlineQuery + "」…";
+        }
+        if (onlineHasResult && onlineTracks.isEmpty()) {
+            return "没有找到结果。" + (onlineErrors.length() > 0 ? "\n" + onlineErrors : "");
+        }
+        String q = currentQueryRaw();
+        if (q.length() > 0) {
+            return "按键盘的搜索/回车键搜索「" + q + "」。";
+        }
+        return "在顶部输入歌名或歌手，按键盘的搜索/回车键。\n在线结果可直接点「上传」保存到 /云盘音乐，并加入本地曲库。";
+    }
+
+    private void refreshOnlineLabels() {
+        if (pager == null) return;
+        View page = findPageForIndex(2);
+        if (page == null) return;
+        View top = page.findViewWithTag(TAG_ONLINE_STATUS);
+        if (top instanceof TextView) {
+            ((TextView) top).setText(onlineTopText());
+        }
+        View empty = page.findViewWithTag(TAG_ONLINE_EMPTY);
+        if (empty instanceof TextView) {
+            ((TextView) empty).setText(onlineEmptyText());
+        }
+    }
+
+    private void refreshOnlineViews() {
+        refreshOnlineLabels();
+        if (onlineAdapter != null) {
+            onlineAdapter.notifyDataSetChanged();
+        }
+    }
+
+    /** OnlineThumbLoader 在主线程回调：某张封面到了，重绘在线列表。 */
+    public void onOnlineCoverReady() {
+        if (onlineAdapter != null) onlineAdapter.notifyDataSetChanged();
+    }
+
+    /** OnlinePreview 状态变化（加载/播放/停止/失败）时重绘在线列表按钮。 */
+    public void onOnlinePreviewChanged() {
+        if (onlineAdapter != null) onlineAdapter.notifyDataSetChanged();
+    }
+
+    // ------------------------------------------------------------------
+    // 第二版升级弹窗：首次打开时建议整理云盘（不强制，可在设置关闭提醒）
+    // ------------------------------------------------------------------
+
+    private void maybeShowOrganizePrompt() {
+        if (isFinishing() || isDestroyed() || scanning) return;
+        android.content.SharedPreferences ui = getSharedPreferences("ui", MODE_PRIVATE);
+        if (!ui.getBoolean("organizePrompt", true)) return;
+        if (ui.getInt("organizePromptShown", 0) == BuildConfig.VERSION_CODE) return;
+        if (!"-11".equals(CloudDrive.scanRootId(this))) return;
+        if (all.isEmpty()) return;
+        ui.edit().putInt("organizePromptShown", BuildConfig.VERSION_CODE).apply();
+        long total = 0L;
+        for (Song s : all) if (s != null) total += s.size;
+        final String msg = "第二版新增了「在线搜索」：搜到的歌可以直接上传到云盘的 /云盘音乐 文件夹。\n\n"
+                + "整理的好处：\n"
+                + "• 把当前曲库 " + all.size() + " 首（约 " + OnlineSearch.prettyBytes(total) + "）同盘移到 /云盘音乐；\n"
+                + "• 以后只扫描这个文件夹，更快、目录更干净；在线搜到的歌也统一进这里；\n"
+                + "• 收藏/歌词/播放记录按文件 id 保留；同名同大小直接替换旧同名文件（不再堆 (2)、(3) 后缀），同名不同大小才保留两版并自动加 (2)…；\n"
+                + "• 只是移动，不删除其他文件，旧目录保留；根目录的共享收藏名单不动。\n\n"
+                + "需要知道：\n"
+                + "• 会改变云盘里的文件位置；\n"
+                + "• 分批进行，云盘异步任务有时会延迟，失败可在 设置 → 云盘整理 里继续；\n"
+                + "• 只有全部核对通过才切换扫描范围，中途失败不影响曲库。\n\n"
+                + "以后可在「设置 → 云盘整理」操作，或关掉「打开 App 时提醒整理云盘」。";
+        ThemeKit.dialog(this)
+                .setTitle("要整理云盘歌曲吗？（建议）")
+                .setMessage(msg)
+                .setPositiveButton("去整理…", (d, w) -> {
+                    Intent i = new Intent(MainActivity.this, SettingsActivity.class);
+                    i.putExtra("autoOrganize", true);
+                    startActivity(i);
+                    overridePendingTransition(R.anim.fade_fast_in, R.anim.fade_fast_out);
+                })
+                .setNegativeButton("暂不整理", null)
+                .show();
+    }
+
+    private android.widget.BaseAdapter createOnlineAdapter() {
+        return new android.widget.BaseAdapter() {
+            @Override
+            public int getCount() {
+                return onlineTracks.size();
+            }
+
+            @Override
+            public Object getItem(int position) {
+                return onlineTracks.get(position);
+            }
+
+            @Override
+            public long getItemId(int position) {
+                return position;
+            }
+
+            @Override
+            public View getView(int position, View convertView, android.view.ViewGroup parent) {
+                if (position < 0 || position >= onlineTracks.size()) {
+                    return new TextView(MainActivity.this);
+                }
+                return buildOnlineRow(onlineTracks.get(position));
+            }
+        };
+    }
+
+    private View buildOnlinePage() {
+        LinearLayout page = new LinearLayout(this);
+        page.setOrientation(LinearLayout.VERTICAL);
+
+        LinearLayout head = new LinearLayout(this);
+        head.setOrientation(LinearLayout.HORIZONTAL);
+        head.setGravity(Gravity.CENTER_VERTICAL);
+        head.setPadding(dp(4), dp(2), dp(4), dp(4));
+        TextView info = new TextView(this);
+        info.setTag(TAG_ONLINE_STATUS);
+        info.setText(onlineTopText());
+        info.setTextColor(ThemeKit.sub(this));
+        info.setTextSize(12);
+        info.setLineSpacing(dp(2), 1f);
+        info.setPadding(dp(2), dp(4), dp(2), dp(4));
+        head.addView(info, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+        page.addView(head, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+
+        android.widget.FrameLayout wrap = new android.widget.FrameLayout(this);
+        ListView list = new ListView(this);
+        list.setDivider(new ColorDrawable(0x00000000));
+        list.setDividerHeight(dp(8));
+        list.setCacheColorHint(ThemeKit.bg(this));
+        list.setVerticalScrollBarEnabled(false);
+        list.setHorizontalScrollBarEnabled(false);
+        list.setScrollbarFadingEnabled(false);
+        list.setPadding(0, dp(2), 0, dp(104));
+        list.setClipToPadding(false);
+        list.setFocusable(false);
+        list.setFocusableInTouchMode(false);
+        list.setAdapter(onlineAdapter);
+
+        TextView empty = new TextView(this);
+        empty.setTag(TAG_ONLINE_EMPTY);
+        empty.setText(onlineEmptyText());
+        empty.setTextColor(ThemeKit.sub(this));
+        empty.setTextSize(14);
+        empty.setLineSpacing(dp(4), 1f);
+        empty.setGravity(Gravity.CENTER);
+        empty.setPadding(dp(24), dp(30), dp(24), dp(24));
+        list.setEmptyView(empty);
+
+        wrap.addView(list, new android.widget.FrameLayout.LayoutParams(
+                android.widget.FrameLayout.LayoutParams.MATCH_PARENT,
+                android.widget.FrameLayout.LayoutParams.MATCH_PARENT));
+        wrap.addView(empty, new android.widget.FrameLayout.LayoutParams(
+                android.widget.FrameLayout.LayoutParams.MATCH_PARENT,
+                android.widget.FrameLayout.LayoutParams.MATCH_PARENT));
+        page.addView(wrap, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f));
+        return page;
+    }
+
+    private View buildOnlineRow(final OnlineSearch.Track t) {
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setBackground(Glass.row(this));
+        row.setPadding(dp(14), dp(10), dp(14), dp(10));
+        row.setLayoutParams(new android.widget.AbsListView.LayoutParams(
+                android.widget.AbsListView.LayoutParams.MATCH_PARENT,
+                android.widget.AbsListView.LayoutParams.WRAP_CONTENT));
+
+        // 封面：先用内存缩略图；没有就懒加载（flac 的 pic_url / GD 的 types=pic）。
+        android.widget.FrameLayout coverBox = new android.widget.FrameLayout(this);
+        coverBox.setBackground(Glass.pill(this, false));
+        ImageView cover = new ImageView(this);
+        cover.setScaleType(ImageView.ScaleType.CENTER_CROP);
+        coverBox.addView(cover, new android.widget.FrameLayout.LayoutParams(
+                android.widget.FrameLayout.LayoutParams.MATCH_PARENT,
+                android.widget.FrameLayout.LayoutParams.MATCH_PARENT));
+        TextView note = new TextView(this);
+        note.setText("♪");
+        note.setTextSize(22);
+        note.setTextColor(ThemeKit.accent(this));
+        android.widget.FrameLayout.LayoutParams nlp = new android.widget.FrameLayout.LayoutParams(
+                android.widget.FrameLayout.LayoutParams.WRAP_CONTENT,
+                android.widget.FrameLayout.LayoutParams.WRAP_CONTENT);
+        nlp.gravity = Gravity.CENTER;
+        coverBox.addView(note, nlp);
+        Bitmap bmp = OnlineThumbLoader.peek(t);
+        if (bmp != null) {
+            cover.setImageBitmap(bmp);
+            note.setVisibility(View.GONE);
+        } else {
+            OnlineThumbLoader.request(this, t);
+        }
+        LinearLayout.LayoutParams coverLp = new LinearLayout.LayoutParams(dp(56), dp(56));
+        coverLp.rightMargin = dp(10);
+        row.addView(coverBox, coverLp);
+
+        LinearLayout right = new LinearLayout(this);
+        right.setOrientation(LinearLayout.VERTICAL);
+        row.addView(right, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+
+        LinearLayout titleLine = new LinearLayout(this);
+        titleLine.setOrientation(LinearLayout.HORIZONTAL);
+        titleLine.setGravity(Gravity.CENTER_VERTICAL);
+        TextView title = new TextView(this);
+        title.setText(t.displayName());
+        title.setTextSize(15);
+        title.setTypeface(Typeface.DEFAULT_BOLD);
+        title.setTextColor(ThemeKit.text(this));
+        titleLine.addView(title, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+        TextView quality = new TextView(this);
+        quality.setText(t.qualitySummary());
+        quality.setTextSize(11);
+        quality.setTextColor(ThemeKit.accent(this));
+        quality.setPadding(dp(6), 0, 0, 0);
+        titleLine.addView(quality, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+        right.addView(titleLine);
+
+        StringBuilder meta = new StringBuilder(t.artistText());
+        if (t.album != null && t.album.length() > 0) {
+            meta.append(" · 《").append(t.album).append("》");
+        }
+        String dur = t.durationText();
+        if (dur.length() > 0) {
+            meta.append(" · ").append(dur);
+        }
+        TextView metaView = new TextView(this);
+        metaView.setText(meta.toString());
+        metaView.setTextSize(12);
+        metaView.setTextColor(ThemeKit.sub(this));
+        metaView.setPadding(0, dp(3), 0, 0);
+        right.addView(metaView);
+
+        LinearLayout bottom = new LinearLayout(this);
+        bottom.setOrientation(LinearLayout.HORIZONTAL);
+        bottom.setGravity(Gravity.CENTER_VERTICAL);
+        bottom.setPadding(0, dp(4), 0, 0);
+        TextView source = new TextView(this);
+        String sd = t.sourceDetail == null ? "" : t.sourceDetail;
+        source.setText(t.sourceLabel + (sd.length() > 0 ? " · " + sd : ""));
+        source.setTextSize(11);
+        source.setTextColor(ThemeKit.dim(this));
+        bottom.addView(source, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+
+        // 试听走主播放器 + PlayerActivity：和正常播放一样有进度条、歌词页、后台/锁屏控制，不写曲库。
+        final String previewSongId = onlineTrackSongId(t);
+        final boolean previewCurrent = previewSongId.equals(PlayerService.currentSongId())
+                && (PlayerService.playing() || PlayerService.hasPrepared() || PlayerService.isPreparing());
+        final Button preview = new Button(this);
+        preview.setAllCaps(false);
+        preview.setTextSize(12);
+        preview.setPadding(dp(4), 0, dp(4), 0);
+        preview.setMinWidth(0);
+        preview.setMinimumWidth(0);
+        preview.setTextColor(ThemeKit.text(this));
+        preview.setBackground(Glass.pill(this, false));
+        if (previewCurrent) {
+            preview.setText(PlayerService.isPreparing() ? "加载中"
+                    : (PlayerService.playing() ? "播放中" : "已暂停"));
+            preview.setOnClickListener(v -> openPlayer());
+        } else {
+            preview.setText("试听");
+            preview.setOnClickListener(v -> requestOnlinePlayback(t));
+        }
+        LinearLayout.LayoutParams plp = new LinearLayout.LayoutParams(dp(66), dp(34));
+        plp.leftMargin = dp(6);
+        bottom.addView(preview, plp);
+
+        final Button upload = new Button(this);
+        boolean active = OnlineUploader.isActive(t.key);
+        boolean done = onlineRowOk.contains(t.key);
+        Integer pct = onlineRowPct.get(t.key);
+        upload.setAllCaps(false);
+        upload.setTextSize(12);
+        upload.setPadding(dp(8), 0, dp(8), 0);
+        upload.setMinWidth(0);
+        upload.setMinimumWidth(0);
+        if (done) {
+            upload.setText("已上传");
+            upload.setTextColor(ThemeKit.sub(this));
+            upload.setBackground(Glass.pill(this, false));
+            upload.setEnabled(false);
+        } else if (active) {
+            upload.setText((pct == null ? 0 : pct) + "%");
+            upload.setTextColor(ThemeKit.onAccent(this));
+            upload.setBackground(Glass.pill(this, true));
+            upload.setEnabled(false);
+        } else {
+            upload.setText(onlineRowState.containsKey(t.key) ? "重试" : "上传");
+            upload.setTextColor(ThemeKit.onAccent(this));
+            upload.setBackground(Glass.pill(this, true));
+            upload.setOnClickListener(v -> checkOnlineUploadSameTitle(t));
+        }
+        LinearLayout.LayoutParams ulp = new LinearLayout.LayoutParams(dp(70), dp(34));
+        ulp.leftMargin = dp(6);
+        bottom.addView(upload, ulp);
+        right.addView(bottom);
+
+        if (previewCurrent) {
+            TextView pt = new TextView(this);
+            pt.setText("在线试听中 · 进入播放页看歌词 / 进度");
+            pt.setTextSize(11);
+            pt.setTextColor(ThemeKit.sub(this));
+            pt.setPadding(0, dp(3), 0, 0);
+            right.addView(pt);
+        }
+
+        String state = onlineRowState.get(t.key);
+        if (state != null && state.length() > 0) {
+            TextView st = new TextView(this);
+            String s = state;
+            if (active && pct != null) {
+                s = s + "  " + pct + "%";
+            }
+            st.setText(s);
+            st.setTextSize(11);
+            st.setTextColor(ThemeKit.sub(this));
+            st.setPadding(0, dp(3), 0, 0);
+            right.addView(st);
+        }
+        return row;
+    }
+
+    // ------------------------------------------------------------------
+    // 第四「本地音乐」标签：云盘已下载 + 本机导入（设备级）
+    // ------------------------------------------------------------------
+
+    private android.widget.BaseAdapter createDeviceAdapter() {
+        return new android.widget.BaseAdapter() {
+            @Override
+            public int getCount() {
+                return deviceSongs.size();
+            }
+
+            @Override
+            public Object getItem(int position) {
+                return deviceSongs.get(position);
+            }
+
+            @Override
+            public long getItemId(int position) {
+                return position;
+            }
+
+            @Override
+            public View getView(int position, View convertView, android.view.ViewGroup parent) {
+                if (position < 0 || position >= deviceSongs.size()) {
+                    return new TextView(MainActivity.this);
+                }
+                return buildDeviceRow(deviceSongs.get(position));
+            }
+        };
+    }
+
+    private void reloadDeviceSongs() {
+        ArrayList<Song> list = new ArrayList<Song>();
+        try {
+            list.addAll(DeviceStore.downloads(this));
+        } catch (Throwable ignored) {
+        }
+        try {
+            list.addAll(DeviceStore.localSongs(this));
+        } catch (Throwable ignored) {
+        }
+        deviceTotalCount = list.size();
+        String q = currentQuery();
+        if (q.length() > 0) {
+            ArrayList<Song> filtered = new ArrayList<Song>();
+            for (Song s : list) {
+                if (s == null) continue;
+                String hay = (s.name == null ? "" : s.name) + " " + displayName(s) + " " + artistOf(s);
+                if (PinyinSearch.matches(hay, q)) filtered.add(s);
+            }
+            list = filtered;
+        }
+        deviceSongs.clear();
+        deviceSongs.addAll(list);
+        if (tabIndex == 3) {
+            shown = deviceSongs;
+        }
+    }
+
+    private String deviceEmptyText() {
+        if (currentQuery().length() > 0) {
+            return "没有匹配的本地音乐。\n搜索框里还有筛选词「" + currentQueryRaw() + "」，清空后显示全部 "
+                    + deviceTotalCount + " 首本地音乐（下载 / 本机导入）。";
+        }
+        return "还没有本地音乐。\n在云盘歌曲点「下载」后会出现在这里；也可以点上方「导入音频」把手机里的歌复制进来。\n\n下载与导入都是设备级数据：退出登录或切换账号仍保留。";
+    }
+
+    private void refreshDeviceLabels() {
+        if (pager == null) return;
+        View page = findPageForIndex(3);
+        if (page == null) return;
+        View empty = page.findViewWithTag(TAG_DEVICE_EMPTY);
+        if (empty instanceof TextView) ((TextView) empty).setText(deviceEmptyText());
+    }
+
+    private void refreshDeviceViews() {
+        reloadDeviceSongs();
+        refreshDeviceLabels();
+        if (deviceAdapter != null) deviceAdapter.notifyDataSetChanged();
+        if (tabIndex == 3) updateLibraryStatus();
+    }
+
+    private View buildDevicePage() {
+        reloadDeviceSongs();
+        LinearLayout page = new LinearLayout(this);
+        page.setOrientation(LinearLayout.VERTICAL);
+
+        LinearLayout head = new LinearLayout(this);
+        head.setOrientation(LinearLayout.VERTICAL);
+        head.setPadding(dp(4), dp(4), dp(4), dp(6));
+
+        LinearLayout btnRow = new LinearLayout(this);
+        btnRow.setOrientation(LinearLayout.HORIZONTAL);
+        btnRow.setGravity(Gravity.CENTER_VERTICAL);
+
+        Button importBtn = new Button(this);
+        importBtn.setText("导入音频");
+        importBtn.setAllCaps(false);
+        importBtn.setTextSize(12);
+        importBtn.setTextColor(ThemeKit.onAccent(this));
+        importBtn.setBackground(Glass.pill(this, true));
+        importBtn.setPadding(dp(8), 0, dp(8), 0);
+        importBtn.setMinWidth(0);
+        importBtn.setMinimumWidth(0);
+        importBtn.setOnClickListener(v -> startLocalImport());
+        btnRow.addView(importBtn, new LinearLayout.LayoutParams(0, dp(34), 1f));
+
+        Button scanBtn = new Button(this);
+        scanBtn.setText("扫描本地音乐");
+        scanBtn.setAllCaps(false);
+        scanBtn.setTextSize(12);
+        scanBtn.setTextColor(ThemeKit.text(this));
+        scanBtn.setBackground(Glass.pill(this, false));
+        scanBtn.setPadding(dp(4), 0, dp(4), 0);
+        scanBtn.setMinWidth(0);
+        scanBtn.setMinimumWidth(0);
+        scanBtn.setOnClickListener(v -> scanLocalDownloadsAndRefresh());
+        LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(0, dp(34), 1.35f);
+        slp.leftMargin = dp(5);
+        btnRow.addView(scanBtn, slp);
+
+        Button manage = new Button(this);
+        manage.setText("已下载");
+        manage.setAllCaps(false);
+        manage.setTextSize(12);
+        manage.setTextColor(ThemeKit.text(this));
+        manage.setBackground(Glass.pill(this, false));
+        manage.setPadding(dp(6), 0, dp(6), 0);
+        manage.setMinWidth(0);
+        manage.setMinimumWidth(0);
+        manage.setOnClickListener(v -> {
+            startActivity(new Intent(MainActivity.this, DownloadedSongsActivity.class));
+            overridePendingTransition(R.anim.page_in_right, R.anim.page_out_left);
+        });
+        LinearLayout.LayoutParams mlp = new LinearLayout.LayoutParams(0, dp(34), 0.85f);
+        mlp.leftMargin = dp(5);
+        btnRow.addView(manage, mlp);
+        head.addView(btnRow, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+        page.addView(head, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+
+        android.widget.FrameLayout wrap = new android.widget.FrameLayout(this);
+        ListView list = new ListView(this);
+        list.setDivider(new ColorDrawable(0x00000000));
+        list.setDividerHeight(dp(8));
+        list.setCacheColorHint(ThemeKit.bg(this));
+        list.setVerticalScrollBarEnabled(false);
+        list.setHorizontalScrollBarEnabled(false);
+        list.setScrollbarFadingEnabled(false);
+        list.setPadding(0, dp(2), 0, dp(104));
+        list.setClipToPadding(false);
+        list.setFocusable(false);
+        list.setFocusableInTouchMode(false);
+        list.setAdapter(deviceAdapter);
+
+        TextView empty = new TextView(this);
+        empty.setTag(TAG_DEVICE_EMPTY);
+        empty.setText(deviceEmptyText());
+        empty.setTextColor(ThemeKit.sub(this));
+        empty.setTextSize(14);
+        empty.setLineSpacing(dp(4), 1f);
+        empty.setGravity(Gravity.CENTER);
+        empty.setPadding(dp(24), dp(30), dp(24), dp(24));
+        list.setEmptyView(empty);
+
+        wrap.addView(list, new android.widget.FrameLayout.LayoutParams(
+                android.widget.FrameLayout.LayoutParams.MATCH_PARENT,
+                android.widget.FrameLayout.LayoutParams.MATCH_PARENT));
+        wrap.addView(empty, new android.widget.FrameLayout.LayoutParams(
+                android.widget.FrameLayout.LayoutParams.MATCH_PARENT,
+                android.widget.FrameLayout.LayoutParams.MATCH_PARENT));
+        page.addView(wrap, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f));
+        return page;
+    }
+
+    private View buildDeviceRow(final Song song) {
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setBackground(Glass.row(this));
+        row.setPadding(dp(12), dp(8), dp(12), dp(8));
+        row.setLayoutParams(new android.widget.AbsListView.LayoutParams(
+                android.widget.AbsListView.LayoutParams.MATCH_PARENT,
+                android.widget.AbsListView.LayoutParams.WRAP_CONTENT));
+        row.setOnClickListener(v -> {
+            Haptics.tap(this);
+            shown = deviceSongs;
+            playSong(song, false);
+            openPlayer();
+        });
+
+        android.widget.FrameLayout coverBox = new android.widget.FrameLayout(this);
+        coverBox.setBackground(Glass.pill(this, false));
+        ImageView cover = new ImageView(this);
+        cover.setScaleType(ImageView.ScaleType.CENTER_CROP);
+        coverBox.addView(cover, new android.widget.FrameLayout.LayoutParams(
+                android.widget.FrameLayout.LayoutParams.MATCH_PARENT,
+                android.widget.FrameLayout.LayoutParams.MATCH_PARENT));
+        TextView note = new TextView(this);
+        note.setText("♪");
+        note.setTextSize(20);
+        note.setTextColor(ThemeKit.accent(this));
+        android.widget.FrameLayout.LayoutParams nlp = new android.widget.FrameLayout.LayoutParams(
+                android.widget.FrameLayout.LayoutParams.WRAP_CONTENT,
+                android.widget.FrameLayout.LayoutParams.WRAP_CONTENT);
+        nlp.gravity = Gravity.CENTER;
+        coverBox.addView(note, nlp);
+        Object artTag = cover.getTag();
+        if (song.id == null || !song.id.equals(artTag)) {
+            cover.setImageDrawable(null);
+            cover.setTag(song.id);
+        }
+        CoverCache.load(this, song, new CoverCache.Callback() {
+            @Override
+            public void onCover(final String id, final Bitmap bitmap) {
+                cover.post(new Runnable() {
+                    @Override
+                    public void run() {
+                        if (id != null && id.equals(cover.getTag())) {
+                            cover.setImageBitmap(bitmap);
+                            note.setVisibility(View.GONE);
+                        }
+                    }
+                });
+            }
+        });
+        LinearLayout.LayoutParams coverLp = new LinearLayout.LayoutParams(dp(48), dp(48));
+        coverLp.rightMargin = dp(10);
+        row.addView(coverBox, coverLp);
+
+        LinearLayout right = new LinearLayout(this);
+        right.setOrientation(LinearLayout.VERTICAL);
+        row.addView(right, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+        TextView title = new TextView(this);
+        title.setText(displayName(song));
+        title.setTextSize(15);
+        title.setTypeface(Typeface.DEFAULT_BOLD);
+        title.setTextColor(ThemeKit.text(this));
+        title.setSingleLine(true);
+        title.setEllipsize(TextUtils.TruncateAt.END);
+        right.addView(title);
+        boolean hasLyric = song.id != null && DeviceStore.hasLyric(this, song.id);
+        String kind = DeviceStore.isLocalId(song) ? "本机导入" : "云盘下载";
+        TextView sub = new TextView(this);
+        sub.setText(artistOf(song) + " · " + SongAdapter.formatSize(song.size) + " · " + kind
+                + " · " + (hasLyric ? "有歌词" : "未配歌词"));
+        sub.setTextSize(11);
+        sub.setTextColor(ThemeKit.sub(this));
+        sub.setSingleLine(true);
+        sub.setEllipsize(TextUtils.TruncateAt.END);
+        sub.setPadding(0, dp(3), 0, 0);
+        right.addView(sub);
+
+        Button lyricBtn = new Button(this);
+        lyricBtn.setText("歌词");
+        lyricBtn.setAllCaps(false);
+        lyricBtn.setTextSize(12);
+        lyricBtn.setPadding(dp(4), 0, dp(4), 0);
+        lyricBtn.setMinWidth(0);
+        lyricBtn.setMinimumWidth(0);
+        lyricBtn.setTextColor(ThemeKit.text(this));
+        lyricBtn.setBackground(Glass.pill(this, false));
+        lyricBtn.setOnClickListener(v -> {
+            if (pendingSong == null || song.id == null || !song.id.equals(pendingSong.id)) {
+                shown = deviceSongs;
+                playSong(song, false);
+            }
+            startActivity(new Intent(MainActivity.this, LyricSearchActivity.class));
+        });
+        LinearLayout.LayoutParams llp = new LinearLayout.LayoutParams(dp(58), dp(32));
+        llp.leftMargin = dp(6);
+        row.addView(lyricBtn, llp);
+        return row;
+    }
+
+    /**
+     * 本地音乐页「扫描本地音乐」：只扫 files/download 里已手动下载的音乐（自动滚动缓存 files/audio 不算），
+     * 不请求云盘；发现没进 downloads.json 的已下载文件就补入设备级索引。
+     */
+    private void scanLocalDownloadsAndRefresh() {
+        if (localCacheScanning) {
+            Toast.makeText(this, "正在扫描已下载的音乐…", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        localCacheScanning = true;
+        Toast.makeText(this, "正在扫描已下载的音乐…", Toast.LENGTH_SHORT).show();
+        final boolean hadSearchFilter = currentQuery().length() > 0;
+        new Thread(() -> {
+            final int[] found = scanLocalDownloads();
+            runOnUiThread(() -> {
+                localCacheScanning = false;
+                // 9.19.16：扫描按钮的预期是“看到本机已有的歌”。若搜索框还留着上个标签的词（例如在线页搜的歌手），
+                // 本地列表会被过滤成 0 首，看起来像“找到了却没加进去”。扫描有结果时主动清掉旧筛选词。
+                boolean clearedFilter = false;
+                if (hadSearchFilter && found[0] > 0 && tabIndex == 3 && searchBox != null
+                        && searchBox.getText() != null && searchBox.getText().length() > 0) {
+                    hideSearchKeyboard();
+                    searchBox.setText("");
+                    clearedFilter = true;
+                }
+                refreshDeviceViews();
+                Toast.makeText(MainActivity.this,
+                        found[0] == 0 ? "扫描完成：没有发现已下载的音乐"
+                                : "扫描完成：找到 " + found[0] + " 首已下载音乐"
+                                + (found[1] > 0 ? "（新增 " + found[1] + " 首）" : "（均已在本地音乐中）")
+                                + (clearedFilter ? "，已清空旧搜索筛选" : ""),
+                        Toast.LENGTH_LONG).show();
+                Diag.log(MainActivity.this, "local download scan found=" + found[0] + " added=" + found[1]
+                        + " hadFilter=" + hadSearchFilter + " cleared=" + clearedFilter
+                        + " shown=" + deviceSongs.size() + " total=" + deviceTotalCount);
+            });
+        }, "local-download-scan").start();
+    }
+
+    private int[] scanLocalDownloads() {
+        HashMap<String, Song> byFileName = new HashMap<>();
+        for (Song s : all) {
+            if (s == null || s.id == null) continue;
+            File f = AudioCache.downloadFile(this, s);
+            if (f != null) byFileName.put(f.getName(), s);
+        }
+        java.util.HashSet<String> knownNames = new java.util.HashSet<>();
+        for (Song s : DeviceStore.downloads(this)) {
+            File f = AudioCache.downloadFile(this, s);
+            if (f != null) knownNames.add(f.getName());
+        }
+        File[] files = AudioCache.downloadDir(this).listFiles();
+        int count = 0, added = 0;
+        if (files == null) return new int[]{0, 0};
+        java.util.Arrays.sort(files, (a, b) -> String.valueOf(a.getName()).compareTo(String.valueOf(b.getName())));
+        for (File f : files) {
+            if (f == null || !f.isFile()) continue;
+            String name = f.getName();
+            if (!name.endsWith(".audio") || f.length() <= 0) continue;
+            count++;
+            if (knownNames.contains(name)) continue;
+            Song s = byFileName.get(name);
+            if (s == null) {
+                String id = name.substring(0, name.length() - 6);
+                if (id.length() == 0) continue;
+                s = new Song(id, "", f.length());
+                String title = "", artist = "";
+                android.media.MediaMetadataRetriever mmr = new android.media.MediaMetadataRetriever();
+                try {
+                    mmr.setDataSource(f.getAbsolutePath());
+                    title = mmr.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_TITLE);
+                    artist = mmr.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_ARTIST);
+                } catch (Throwable ignored) {
+                } finally {
+                    try { mmr.release(); } catch (Throwable ignored) {}
+                }
+                title = title == null ? "" : title.trim();
+                artist = artist == null ? "" : artist.trim();
+                if (title.length() > 0) s.title = title;
+                if (artist.length() > 0) s.artist = artist;
+                s.name = (artist.length() > 0 ? artist + " - " : "")
+                        + (title.length() > 0 ? title : id) + ".flac";
+            }
+            s.size = f.length();
+            DeviceStore.addDownload(this, s);
+            knownNames.add(name);
+            added++;
+        }
+        return new int[]{count, added};
+    }
+
+    private void startLocalImport() {
+        Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+        i.addCategory(Intent.CATEGORY_OPENABLE);
+        i.setType("audio/*");
+        i.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
+        try {
+            startActivityForResult(i, REQ_IMPORT_LOCAL);
+        } catch (Throwable e) {
+            Toast.makeText(this, "没有可用的文件选择器：" + OnlineSearch.shortMessage(e), Toast.LENGTH_LONG).show();
+        }
+    }
+
+    @Override
+    protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        if (requestCode == REQ_IMPORT_LOCAL && resultCode == RESULT_OK && data != null) {
+            final ArrayList<android.net.Uri> uris = new ArrayList<android.net.Uri>();
+            if (data.getClipData() != null) {
+                for (int i = 0; i < data.getClipData().getItemCount(); i++) {
+                    android.net.Uri u = data.getClipData().getItemAt(i).getUri();
+                    if (u != null) uris.add(u);
+                }
+            } else if (data.getData() != null) {
+                uris.add(data.getData());
+            }
+            if (!uris.isEmpty()) {
+                Toast.makeText(this, "正在导入 " + uris.size() + " 首…", Toast.LENGTH_SHORT).show();
+                new Thread(() -> {
+                    int ok = 0;
+                    for (android.net.Uri u : uris) {
+                        try {
+                            Song s = importOneLocal(u);
+                            if (s != null) ok++;
+                        } catch (Throwable ignored) {
+                        }
+                    }
+                    final int done = ok;
+                    runOnUiThread(() -> {
+                        refreshDeviceViews();
+                        Toast.makeText(this, done > 0 ? "已导入 " + done + " 首本机音乐" : "导入失败，请重试",
+                                Toast.LENGTH_LONG).show();
+                    });
+                }).start();
+            }
+            return;
+        }
+        super.onActivityResult(requestCode, resultCode, data);
+    }
+
+    private Song importOneLocal(android.net.Uri uri) throws Exception {
+        String display = null;
+        try {
+            android.database.Cursor cur = getContentResolver().query(uri, null, null, null, null);
+            if (cur != null) {
+                try {
+                    if (cur.moveToFirst()) {
+                        int idx = cur.getColumnIndex(android.provider.OpenableColumns.DISPLAY_NAME);
+                        if (idx >= 0) display = cur.getString(idx);
+                    }
+                } finally {
+                    cur.close();
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        if (display == null || display.trim().length() == 0) {
+            display = "本地音乐 " + System.currentTimeMillis();
+        }
+        String id = "local:" + System.currentTimeMillis() + "_" + (int) (Math.random() * 100000);
+        Song song = new Song(id, display, 0L);
+        android.media.MediaMetadataRetriever mmr = new android.media.MediaMetadataRetriever();
+        try {
+            mmr.setDataSource(this, uri);
+            String t = mmr.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_TITLE);
+            String a = mmr.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_ARTIST);
+            if (t != null && t.trim().length() > 0) song.title = t.trim();
+            if (a != null && a.trim().length() > 0) song.artist = a.trim();
+        } catch (Throwable ignored) {
+        } finally {
+            try { mmr.release(); } catch (Throwable ignored) {}
+        }
+        File dst = DeviceStore.localAudioFile(this, song);
+        if (dst == null) return null;
+        InputStream in = getContentResolver().openInputStream(uri);
+        if (in == null) return null;
+        FileOutputStream out = new FileOutputStream(dst);
+        try {
+            byte[] buf = new byte[64 * 1024];
+            int n;
+            while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
+            out.getFD().sync();
+        } finally {
+            try { out.close(); } catch (Throwable ignored) {}
+            try { in.close(); } catch (Throwable ignored) {}
+        }
+        if (dst.length() <= 0) {
+            dst.delete();
+            return null;
+        }
+        song.size = dst.length();
+        DeviceStore.addLocalSong(this, song);
+        DeviceLyrics.prefetchAsync(this, song);
+        Diag.log(this, "local import ok id=" + id + " size=" + song.size);
+        return song;
+    }
+
+    private String onlineTrackSongId(OnlineSearch.Track t) {
+        return "local:online:" + (t == null || t.key == null ? "" : t.key);
+    }
+
+    private Song onlineTrackSong(OnlineSearch.Track t) {
+        Song s = new Song(onlineTrackSongId(t), "", 0L);
+        String a = t.artist == null ? "" : t.artist.trim();
+        String ti = t.name == null ? "" : t.name.trim();
+        if (a.length() > 0) s.artist = a;
+        if (ti.length() > 0) s.title = ti;
+        s.name = (a.length() > 0 ? a + " - " : "") + (ti.length() > 0 ? ti : "在线歌曲") + ".flac";
+        return s;
+    }
+
+    /**
+     * 在线试听改走主播放器 + PlayerActivity：有正常进度条、歌词页、后台/锁屏控制；
+     * 不写曲库/不上传。用 local:online: 前缀让歌词存设备层（不污染云盘共享歌词）。
+     */
+    private void requestOnlinePlayback(final OnlineSearch.Track t) {
+        if (t == null) return;
+        final Song s = onlineTrackSong(t);
+        final int seq = ++onlinePlaySeq;
+        OnlinePreview.stop();
+        statusView.setText("正在准备试听：" + t.displayName());
+        Toast.makeText(this, "正在准备试听…", Toast.LENGTH_SHORT).show();
+        new Thread(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    final OnlineSearch.Resolved r = OnlineSearch.resolve(getApplicationContext(), t);
+                    main.post(new Runnable() {
+                        @Override
+                        public void run() {
+                            if (seq != onlinePlaySeq || isFinishing()) return;
+                            if (r == null || r.url == null || r.url.length() == 0) {
+                                statusView.setText("试听失败：没有可用直链");
+                                Toast.makeText(MainActivity.this, "试听失败：没有可用直链", Toast.LENGTH_LONG).show();
+                                return;
+                            }
+                            if (r.sizeBytes > 0) s.size = r.sizeBytes;
+                            onlinePlayingTrack = t;
+                            playToken++;
+                            nativePlaybackToken = -1;
+                            pausePrefetchForPreview();
+                            Song previous = pendingSong;
+                            pendingSong = s;
+                            shown = new ArrayList<Song>();
+                            LyricLive.clear();
+                            LyricLive.offset = 0;
+                            LyricLive.ensureFromCache(MainActivity.this, s);
+                            bindBar(s);
+                            statusView.setText("在线试听：" + t.displayName());
+                            PlayerService.startPlay(MainActivity.this, r.url, s.name, s.id);
+                            if (onlineAdapter != null) onlineAdapter.notifyDataSetChanged();
+                            Diag.log(MainActivity.this, "online preview -> main player seq=" + seq
+                                    + " id=" + s.id);
+                            openPlayer();
+                        }
+                    });
+                } catch (final Throwable e) {
+                    main.post(new Runnable() {
+                        @Override
+                        public void run() {
+                            if (seq != onlinePlaySeq) return;
+                            String msg = OnlineSearch.shortMessage(e);
+                            Diag.log(MainActivity.this, "online preview fail " + msg);
+                            statusView.setText("试听失败：" + msg);
+                            Toast.makeText(MainActivity.this, "试听失败：" + msg, Toast.LENGTH_LONG).show();
+                        }
+                    });
+                }
+            }
+        }, "online-preview").start();
+    }
+
+    private void pausePrefetchForPreview() {
+        prefetchBusy = false;
+        prefetchQueue.clear();
+        prefetchSongId = null;
+        mainDlPending = false;
+    }
+
+    /** 底栏立刻显示缓存歌词；没缓存时后台抓一份，好了一起刷新（不再必须进播放页）。 */
+    private void ensureBackgroundLyric(Song song) {
+        if (song == null || song.id == null || song.id.length() == 0) return;
+        try {
+            boolean device = DeviceStore.isDeviceSong(this, song);
+            android.content.SharedPreferences sp = device ? DeviceStore.chosenPrefs(this)
+                    : AccountScope.chosenPrefs(this);
+            if (sp.contains("i:" + song.id)) return;
+            File f = LyricCache.lrcFile(this, song.id);
+            if (f.exists() && f.length() > 0) return;
+            DeviceLyrics.prefetchAsync(this, song);
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private void runOnlineSearchFromBox() {
+        if (searchBox == null) return;
+        final String q = searchBox.getText().toString().trim();
+        if (q.length() == 0) {
+            android.widget.Toast.makeText(this, "请输入歌名或歌手", android.widget.Toast.LENGTH_SHORT).show();
+            return;
+        }
+        long now = android.os.SystemClock.uptimeMillis();
+        if (q.equals(onlineLastTriggerQuery) && now - onlineLastTriggerAt < 900L) {
+            return;
+        }
+        onlineLastTriggerQuery = q;
+        onlineLastTriggerAt = now;
+        if (!OnlineSearch.enabled(this)) {
+            android.widget.Toast.makeText(this, "在线搜索未开启：到 设置 → 在线搜索 打开", android.widget.Toast.LENGTH_LONG).show();
+            return;
+        }
+        if (!OnlineSearch.anySourceEnabled(this)) {
+            android.widget.Toast.makeText(this, "还没有启用的在线连接：到 设置 → 在线搜索 → 管理连接 添加", android.widget.Toast.LENGTH_LONG).show();
+            return;
+        }
+        if (onlineSearching && q.equals(onlineQuery)) {
+            return;
+        }
+        final int seq = ++onlineSearchSeq;
+        onlineSearching = true;
+        onlineHasResult = false;
+        onlineQuery = q;
+        onlineErrors = "";
+        onlineTracks.clear();
+        if (onlineAdapter != null) onlineAdapter.notifyDataSetChanged();
+        refreshOnlineLabels();
+        updateLibraryStatus();
+        Diag.log(this, "online search start seq=" + seq + " qlen=" + q.length());
+        OnlineSearch.searchAsync(this, q, new OnlineSearch.Callback() {
+            @Override
+            public void onDone(final OnlineSearch.SearchResult result) {
+                main.post(new Runnable() {
+                    @Override
+                    public void run() {
+                        if (seq != onlineSearchSeq) return;
+                        onlineSearching = false;
+                        onlineHasResult = true;
+                        onlineTracks.clear();
+                        if (result != null) {
+                            onlineTracks.addAll(result.tracks);
+                            StringBuilder eb = new StringBuilder();
+                            for (String e : result.errors) {
+                                if (eb.length() > 0) eb.append("；");
+                                eb.append(e);
+                            }
+                            onlineErrors = eb.toString();
+                        }
+                        refreshOnlineViews();
+                        updateLibraryStatus();
+                        Diag.log(MainActivity.this, "online search done n=" + onlineTracks.size()
+                                + " errors=" + (onlineErrors.length() > 0 ? "yes" : "no"));
+                        if (onlineErrors.length() > 0) {
+                            String msg = onlineErrors;
+                            if (msg.length() > 220) msg = msg.substring(0, 220) + "…";
+                            Diag.log(MainActivity.this, "online search error detail " + msg);
+                            // 有结果时只是部分音源超时/失败：状态栏已标注“部分源失败”，不再弹一大串红色错误吓人；
+                            // 只有一条都没搜到才 Toast 具体原因。
+                            if (onlineTracks.isEmpty()) {
+                                android.widget.Toast.makeText(MainActivity.this, "搜索暂未成功（部分音源不可用）：" + msg,
+                                        android.widget.Toast.LENGTH_LONG).show();
+                            } else {
+                                android.widget.Toast.makeText(MainActivity.this,
+                                        "已找到 " + onlineTracks.size() + " 条；部分音源暂不可用已忽略",
+                                        android.widget.Toast.LENGTH_SHORT).show();
+                            }
+                        }
+                    }
+                });
+            }
+        });
+    }
+
+    private void requestOnlineUpload(final OnlineSearch.Track t) {
+        if (t == null || onlineRowOk.contains(t.key)) return;
+        if (!OnlineSearch.enabled(this)) {
+            android.widget.Toast.makeText(this, "在线搜索未开启", android.widget.Toast.LENGTH_SHORT).show();
+            return;
+        }
+        if (scanning) {
+            android.widget.Toast.makeText(this, "正在扫描曲库，请稍后再上传", android.widget.Toast.LENGTH_SHORT).show();
+            return;
+        }
+        if (OnlineUploader.isActive(t.key)) {
+            android.widget.Toast.makeText(this, "正在上传中…", android.widget.Toast.LENGTH_SHORT).show();
+            return;
+        }
+        String cookie = CloudAccounts.isMcloud(this) ? "" : CloudDrive.cloudCookie();
+        if (CloudAccounts.isMcloud(this) ? !McloudClient.hasAuth(this) : (cookie == null || cookie.length() == 0)) {
+            android.widget.Toast.makeText(this, "请先登录云盘账号", android.widget.Toast.LENGTH_SHORT).show();
+            return;
+        }
+        onlineRowState.put(t.key, "准备上传…");
+        onlineRowPct.put(t.key, 0);
+        if (onlineAdapter != null) onlineAdapter.notifyDataSetChanged();
+        boolean queued = OnlineUploader.enqueue(this, t, new OnlineUploader.Listener() {
+            @Override
+            public void onProgress(int percent, String stage) {
+                onlineRowPct.put(t.key, percent);
+                if (stage != null && stage.length() > 0) {
+                    onlineRowState.put(t.key, stage);
+                }
+                if (onlineAdapter != null) onlineAdapter.notifyDataSetChanged();
+            }
+
+            @Override
+            public void onDone(boolean ok, String message, Song song) {
+                onlineRowPct.put(t.key, 100);
+                onlineRowState.put(t.key, message);
+                if (ok && song != null) {
+                    onlineRowOk.add(t.key);
+                    addUploadedSong(song);
+                }
+                if (onlineAdapter != null) onlineAdapter.notifyDataSetChanged();
+                updateLibraryStatus();
+                android.widget.Toast.makeText(MainActivity.this, message, android.widget.Toast.LENGTH_LONG).show();
+            }
+        });
+        if (!queued) {
+            onlineRowState.remove(t.key);
+            if (onlineAdapter != null) onlineAdapter.notifyDataSetChanged();
+            android.widget.Toast.makeText(this, "这首歌正在上传中…", android.widget.Toast.LENGTH_SHORT).show();
+        }
+    }
+
+    private String onlineTrackTitleKey(OnlineSearch.Track t) {
+        String title = t == null || t.name == null ? "" : t.name;
+        String norm = SongName.norm(SongName.versionBase(title));
+        return norm.length() > 0 ? norm : SongName.key(title);
+    }
+
+    /**
+     * 上传前检查同名：上传会另存 (2) 不覆盖旧文件；但默认「合并同名歌曲」会合并成一行。
+     * 先把利弊/代表规则说清楚，用户可选择继续，或先去设置关掉合并再传。
+     */
+    private void checkOnlineUploadSameTitle(final OnlineSearch.Track t) {
+        if (t == null || onlineRowOk.contains(t.key) || scanning || OnlineUploader.isActive(t.key)) {
+            requestOnlineUpload(t);
+            return;
+        }
+        boolean logged = CloudAccounts.isMcloud(this) ? McloudClient.hasAuth(this)
+                : (CloudDrive.cloudCookie() != null && CloudDrive.cloudCookie().length() > 0);
+        if (!logged || !OnlineSearch.enabled(this)) {
+            requestOnlineUpload(t);
+            return;
+        }
+        if (!Organize.mergeDuplicates(this)) {
+            requestOnlineUpload(t);
+            return;
+        }
+        String tk = onlineTrackTitleKey(t);
+        if (tk.length() == 0) {
+            requestOnlineUpload(t);
+            return;
+        }
+        java.util.ArrayList<Song> same = new java.util.ArrayList<Song>();
+        for (int i = 0; i < all.size() && same.size() < 4; i++) {
+            Song s = all.get(i);
+            if (s != null && tk.equals(songTitleKey(s))) same.add(s);
+        }
+        if (same.isEmpty()) {
+            requestOnlineUpload(t);
+            return;
+        }
+        StringBuilder sb = new StringBuilder();
+        sb.append("曲库里已有同名歌曲：\n");
+        for (int i = 0; i < same.size(); i++) {
+            Song s = same.get(i);
+            sb.append("• ").append(s.name).append(" · ").append(OnlineSearch.prettyBytes(s.size)).append("\n");
+        }
+        sb.append("\n本次上传：").append(t.displayName());
+        String ar = t.artistText();
+        if (ar != null && ar.length() > 0) sb.append(" · ").append(ar);
+        sb.append("\n\n不会覆盖旧文件：重名会自动另存为「(2)」。\n\n"
+                + "但当前开启了「合并同名歌曲」，同名版本在本地列表只显示一个代表：\n"
+                + "• 组内有收藏 → 显示收藏的那个版本（多个取体积最大）\n"
+                + "• 组内没有收藏 → 显示体积最大的版本\n\n"
+                + "若旧版已在「我喜欢的」，合并后可能仍显示旧版；新版文件仍在云盘，可关掉合并后查看。\n"
+                + "想同时显示两版：先到 设置 → 自动整理曲库 → 关闭「合并同名歌曲」，再回来上传。");
+        ThemeKit.dialog(this)
+                .setTitle("上传后可能与旧版合并")
+                .setMessage(sb.toString())
+                .setPositiveButton("继续上传", (d, w) -> requestOnlineUpload(t))
+                .setNegativeButton("取消", null)
+                .show();
+    }
+
+    /** 上传成功后不重扫：直接按云端返回的 fileId 增量加入曲库并落盘。 */
+    private void addUploadedSong(Song song) {
+        if (song == null || song.id == null || song.id.length() == 0) return;
+        NameFix.apply(song);
+        for (int i = all.size() - 1; i >= 0; i--) {
+            if (song.id.equals(all.get(i).id)) {
+                all.remove(i);
+            }
+        }
+        all.add(song);
+        allIds.add(song.id);
+        rememberScanOrder();
+        java.util.Comparator<Song> cmp = sortComparator();
+        if (cmp != null) {
+            java.util.Collections.sort(all, cmp);
+        }
+        Favorite.migrateLegacy(this, all);
+        invalidateGroupTokens();
+        saveLibrary();
+        uploadedRevealId = song.id;
+        applyFilter();
+        refreshDownloadStates();
+        updateLibraryStatus();
+        Diag.log(this, "online upload added library songs=" + all.size());
+    }
+
     /** 两页固定 ViewPager2：页里是 ListView，横向手势留给行自己的左滑。 */
     private class PagesAdapter extends RecyclerView.Adapter<PagesAdapter.Holder> {
 
@@ -4053,7 +6320,8 @@ private void resumeFromPrefs() {
 
         @Override
         public void onBindViewHolder(Holder holder, int position) {
-            View page = buildPage(position % 2);
+            int index = ((position % TAB_COUNT) + TAB_COUNT) % TAB_COUNT;
+            View page = index == 2 ? buildOnlinePage() : (index == 3 ? buildDevicePage() : buildPage(index));
             if (page == null) {
                 return;
             }
@@ -4195,7 +6463,7 @@ private void resumeFromPrefs() {
                 || (partFile != null && partFile.exists() && partFile.length() > 0)
                 || dlInfo.state == Downloads.STATE_DOWNLOADING
                 || dlInfo.state == Downloads.STATE_PAUSED;
-        final android.app.Dialog dialog = new android.app.Dialog(this);
+        final android.app.Dialog dialog = new android.app.Dialog(this, ThemeKit.dialogTheme(this));
         dialog.requestWindowFeature(android.view.Window.FEATURE_NO_TITLE);
         dialog.setCanceledOnTouchOutside(false);
 
@@ -4380,7 +6648,7 @@ private void resumeFromPrefs() {
                 Favorite.migrateLegacy(this, all);
                 applyFilter();
             }
-            statusView.setText("扫描中：已找到 " + found.size() + " 首");
+            updateScanStatus();
         }
     }
 
@@ -4602,6 +6870,7 @@ private void resumeFromPrefs() {
         }
         // 息屏后 WebView 的 fetch 会被 Chromium 挂起，等不到结果；优先走原生 HTTP 取链
         nativePrefetchNext(next);
+        if (CloudAccounts.isMcloud(this)) return; // 移动云盘没有天翼 WebView 预取队列
         if (prefetchBusy) {
             return;
         }
@@ -4655,11 +6924,18 @@ private void resumeFromPrefs() {
         if (local == null || fav == null) {
             return;
         }
-        boolean onFav = tabIndex == 1;
-        local.setTextColor(onFav ? ThemeKit.sub(this) : ThemeKit.text(this));
-        fav.setTextColor(onFav ? ThemeKit.text(this) : ThemeKit.sub(this));
-        local.setBackground(onFav ? null : Glass.segmentThumb(this));
-        fav.setBackground(onFav ? Glass.segmentThumb(this) : null);
+        styleTab(local, tabIndex == 0);
+        styleTab(fav, tabIndex == 1);
+        styleTab(tabOnlineView, tabIndex == 2);
+        styleTab(tabDeviceView, tabIndex == 3);
+    }
+
+    private void styleTab(TextView tab, boolean on) {
+        if (tab == null) {
+            return;
+        }
+        tab.setTextColor(on ? ThemeKit.text(this) : ThemeKit.sub(this));
+        tab.setBackground(on ? Glass.segmentThumb(this) : null);
     }
 
     @Override

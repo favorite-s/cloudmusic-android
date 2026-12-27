@@ -17,6 +17,7 @@ import org.json.JSONObject;
 import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileInputStream;
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
@@ -119,6 +120,13 @@ public final class FavoritesSync {
         }
     }
 
+    /** 上传前重读发现其它设备写了更新名单：放弃本轮上传，重新下载合并（不丢任何一端）。 */
+    private static final class UploadRetryException extends Exception {
+        UploadRetryException(String message) {
+            super(message);
+        }
+    }
+
     private FavoritesSync() {
     }
 
@@ -170,7 +178,18 @@ public final class FavoritesSync {
 
     /** 退出登录/换号：取消排队同步并清空同步状态，避免把账号 A 的收藏上传到账号 B。 */
     public static void resetForLogout(Context context) {
-        generation++;
+        // P0 修复：generation 自增/清状态必须与所有本地收藏/歌词写点同锁，
+        // 这样在途 worker 要么在此之前写完旧账号目录，要么之后看到新代次立即放弃，不会在切号后继续写。
+        synchronized (Favorite.STATE_LOCK) {
+            generation++;
+            if (context != null) {
+                try {
+                    context.getSharedPreferences(PREF, Context.MODE_PRIVATE).edit().clear().commit();
+                } catch (Throwable ignored) {
+                }
+                FavTombstone.clear(context);
+            }
+        }
         MAIN.removeCallbacks(SCHEDULED);
         pendingContext = null;
         pendingUserAction = false;
@@ -180,13 +199,6 @@ public final class FavoritesSync {
             pendingSyncLabel = "收藏";
             againSyncLabel = "收藏";
             lastMessage = "";
-        }
-        if (context != null) {
-            try {
-                context.getSharedPreferences(PREF, Context.MODE_PRIVATE).edit().clear().commit();
-            } catch (Throwable ignored) {
-            }
-            FavTombstone.clear(context);
         }
     }
 
@@ -219,7 +231,19 @@ public final class FavoritesSync {
             public void run() {
                 SyncResult result;
                 try {
-                    result = syncInternal(app, manual, genAtStart);
+                    int mergeAttempt = 0;
+                    while (true) {
+                        try {
+                            result = syncInternal(app, manual, genAtStart);
+                            break;
+                        } catch (UploadRetryException retry) {
+                            mergeAttempt++;
+                            if (mergeAttempt > 2) {
+                                throw new IOException("云端名单在同步期间连续更新，请稍后再同步");
+                            }
+                            Diag.log(app, "fav sync baseline changed before upload, retry merge attempt=" + mergeAttempt);
+                        }
+                    }
                 } catch (Throwable t) {
                     String msg = t.getClass().getSimpleName() + (t.getMessage() == null ? "" : ": " + t.getMessage());
                     Diag.log(app, "fav sync error " + msg);
@@ -296,6 +320,18 @@ public final class FavoritesSync {
 
     public static long lastSuccessAt() {
         return lastSuccessAt;
+    }
+
+    /** 最近一次同步尝试时间（成功/失败都会更新）；仅供前台自动同步节流与状态显示。 */
+    public static long lastAttemptAt() {
+        return lastAttemptAt;
+    }
+
+    /** 是否有同步正在进行（含手动同步）；仅供 UI 状态显示。 */
+    public static boolean isRunning() {
+        synchronized (LOCK) {
+            return running;
+        }
     }
 
     public static String lastMessage() {
@@ -482,6 +518,9 @@ public final class FavoritesSync {
     private static SyncResult syncInternal(Context app, boolean manual, int genAtStart) throws Exception {
         // 用排队时记下的代次：退出登录/换号若在线程真正开始前发生，这里所有写点都会失效
         final int gen = genAtStart;
+        if (CloudAccounts.isMcloud(app.getApplicationContext())) {
+            return syncInternalMcloud(app, manual, gen);
+        }
         String cookies = CookieManager.getInstance().getCookie(CLOUD);
         if (cookies == null || cookies.length() == 0) {
             Diag.log(app, "fav sync skip no-cookie manual=" + manual);
@@ -534,23 +573,35 @@ public final class FavoritesSync {
                 + " deletedRemote=" + (remoteDeleted == null ? -1 : remoteDeleted.size())
                 + " baseline=" + firstBaseline);
 
-        if (latest != null && sp.getLong("changedAt", 0L) != changeStamp) {
+        // 无论云端是否已有名单，本地在同步期间有新收藏/取消都必须重来，不能拿旧快照覆盖。
+        if (sp.getLong("changedAt", 0L) != changeStamp) {
             Diag.log(app, "fav sync local changed before merge, retry");
             return fail("收藏在同步期间有改动，正在重试");
         }
 
-        // 1) 收藏：按 addedAt / removedAt 事件时间合并（不再 dirty 就直接覆盖云端）
-        MergedFavorites merged = mergeFavorites(remote, remoteRemoved, local, localRemoved);
-
-        // 2) 歌词/偏移：远端较新写回；本机有更新/独有则保留并补传
-        DeletedSync.MergeResult dm = DeletedSync.mergeRemote(app, remoteDeleted);
+        // 1) 收藏/删除/歌词的所有本机写点必须与 resetForLogout 同锁，并在锁内再次确认登录代次和本地变更戳；
+        // 否则网络返回后恰好切号，仍可能把账号 A 的远端歌词/删除事件写进当前账号目录（P0 二次审查补洞）。
+        final MergedFavorites merged;
+        final DeletedSync.MergeResult dm;
+        final boolean lyricUpload;
+        synchronized (Favorite.STATE_LOCK) {
+            if (gen != generation) return fail("已退出登录，收藏同步已取消");
+            if (sp.getLong("changedAt", 0L) != changeStamp) {
+                Diag.log(app, "fav sync local changed before merge, retry");
+                return fail("收藏在同步期间有改动，正在重试");
+            }
+            // 1) 收藏：按 addedAt / removedAt 事件时间合并（不再 dirty 就直接覆盖云端）
+            merged = mergeFavorites(remote, remoteRemoved, local, localRemoved);
+            // 2) 歌词/偏移：远端较新写回；本机有更新/独有则保留并补传
+            dm = DeletedSync.mergeRemote(app, remoteDeleted);
+            LyricSync.applyRemoteNewer(app, remoteLyrics);
+            lyricUpload = LyricSync.needsUpload(app, remoteLyrics);
+        }
         Diag.log(app, "deleted sync merge changed=" + dm.localChanged
                 + " libraryChanged=" + dm.libraryChanged
                 + " appliedDel=" + dm.appliedDeleted
                 + " appliedRest=" + dm.appliedRestored
                 + " upload=" + dm.needsUpload);
-        LyricSync.applyRemoteNewer(app, remoteLyrics);
-        boolean lyricUpload = LyricSync.needsUpload(app, remoteLyrics);
         boolean deletedUpload = dm.needsUpload;
 
         boolean favChanged = remote == null || !sameFavorites(merged.items, remote);
@@ -558,12 +609,16 @@ public final class FavoritesSync {
         boolean needUpload = latest == null
                 ? (!merged.items.isEmpty() || !merged.removed.isEmpty() || lyricUpload || deletedUpload)
                 : (latest.legacy || favChanged || removedChanged || lyricUpload || deletedUpload);
+        Diag.log(app, "fav sync needUpload=" + needUpload + " latest=" + (latest != null)
+                + " legacy=" + (latest != null && latest.legacy)
+                + " favChanged=" + favChanged + " removedChanged=" + removedChanged
+                + " lyricUpload=" + lyricUpload + " deletedUpload=" + deletedUpload);
 
         synchronized (Favorite.STATE_LOCK) {
             if (gen != generation) {
                 return fail("已退出登录，收藏同步已取消");
             }
-            if (latest != null && sp.getLong("changedAt", 0L) != changeStamp) {
+            if (sp.getLong("changedAt", 0L) != changeStamp) {
                 Diag.log(app, "fav sync local changed before apply, retry");
                 return fail("收藏在同步期间有改动，正在重试");
             }
@@ -576,7 +631,7 @@ public final class FavoritesSync {
 
         String uploaded = null;
         if (needUpload) {
-            uploaded = uploadItems(app, cookies, merged.items);
+            uploaded = uploadItems(app, cookies, merged.items, cloud, gen);
             if (uploaded == null) {
                 Diag.log(app, "fav sync merge upload failed");
                 return fail("已合并本机与云盘数据，但上传云盘失败，稍后自动重试");
@@ -602,6 +657,232 @@ public final class FavoritesSync {
             msg = "已从云盘同步 " + merged.items.size() + " 首收藏（" + latest.name + "）";
         }
         Diag.log(app, "fav sync ok " + msg);
+        return new SyncResult(true, msg);
+    }
+
+    // ------------------------------------------------------------------
+    // 移动云盘同步：与天翼完全相同的合并/墓碑/歌词规则，只替换云端文件 IO 为 McloudClient
+    // ------------------------------------------------------------------
+
+    private static CloudList listMcloudFavorites(Context app, String auth) throws Exception {
+        CloudList out = new CloudList();
+        String cursor = "";
+        java.util.HashSet<String> seenCursors = new java.util.HashSet<>();
+        int guard = 0;
+        do {
+            McloudClient.ListPage pg = McloudClient.listFiles(auth, "/", cursor);
+            for (McloudClient.Item it : pg.items) {
+                if (it == null || it.folder) continue;
+                if (!isFavoritesFile(it.name)) continue;
+                CloudFile f = new CloudFile();
+                f.id = it.id;
+                f.name = it.name;
+                f.size = it.size;
+                f.lastOpTime = "";
+                f.legacy = it.name.startsWith(OLD_FILE_PREFIX);
+                if (f.id != null && f.id.length() > 0) out.files.add(f);
+            }
+            String next = pg.nextCursor == null ? "" : pg.nextCursor;
+            if (next.length() == 0 || !seenCursors.add(next)) break;
+            cursor = next;
+            guard++;
+        } while (guard < 100);
+        for (CloudFile f : out.files) {
+            if (out.latest == null || compareCloudFile(f, out.latest) > 0) out.latest = f;
+        }
+        Diag.log(app, "mcloud fav sync list cloudFiles=" + out.files.size()
+                + " latest=" + (out.latest == null ? "none" : out.latest.name));
+        return out;
+    }
+
+    private static String downloadMcloudText(Context app, String auth, String fileId) throws Exception {
+        String url = CloudResolver.resolveMcloud(app, fileId);
+        HttpURLConnection conn = null;
+        InputStream in = null;
+        try {
+            conn = (HttpURLConnection) new java.net.URL(url).openConnection();
+            conn.setConnectTimeout(15000);
+            conn.setReadTimeout(20000);
+            conn.setRequestProperty("User-Agent", PlayerService.DESKTOP_UA);
+            conn.setRequestProperty("Referer", "https://yun.139.com/");
+            conn.setInstanceFollowRedirects(true);
+            int code = conn.getResponseCode();
+            if (code != 200) throw new IOException("mcloud fav download http=" + code);
+            in = conn.getInputStream();
+            ByteArrayOutputStream bo = new ByteArrayOutputStream();
+            byte[] buf = new byte[8192];
+            int n;
+            while ((n = in.read(buf)) > 0 && bo.size() < 2 * 1024 * 1024) bo.write(buf, 0, n);
+            return new String(bo.toByteArray(), StandardCharsets.UTF_8);
+        } finally {
+            try { if (in != null) in.close(); } catch (Throwable ignored) { }
+            if (conn != null) conn.disconnect();
+        }
+    }
+
+    private static void deleteMcloudFiles(Context app, String auth, List<CloudFile> files, String keepId) {
+        if (files == null || files.isEmpty()) return;
+        ArrayList<String> ids = new ArrayList<>();
+        for (CloudFile f : files) {
+            if (f == null || f.id == null || f.id.length() == 0) continue;
+            if (keepId != null && keepId.equals(f.id)) continue;
+            ids.add(f.id);
+        }
+        if (ids.isEmpty()) return;
+        try {
+            McloudClient.deleteFiles(auth, ids);
+            Diag.log(app, "mcloud fav sync deleted old files=" + ids.size());
+        } catch (Throwable t) {
+            Diag.log(app, "mcloud fav sync delete old fail " + t.getClass().getSimpleName());
+        }
+    }
+
+    private static String uploadMcloudItems(Context app, String auth, List<Favorite.Item> items,
+                                            CloudList cloud, int gen) throws Exception {
+        CloudList fresh = listMcloudFavorites(app, auth);
+        String priorId = cloud.latest == null ? "" : cloud.latest.id;
+        String freshId = fresh.latest == null ? "" : fresh.latest.id;
+        if (!priorId.equals(freshId)) throw new UploadRetryException("云端名单在同步期间已有更新，正在重新合并");
+        cloud.files.clear();
+        cloud.files.addAll(fresh.files);
+        cloud.latest = fresh.latest;
+        String baseRemoteJson = null;
+        if (cloud.latest != null) {
+            String oldText = downloadMcloudText(app, auth, cloud.latest.id);
+            baseRemoteJson = oldText;
+            JSONObject root;
+            try {
+                root = new JSONObject(oldText == null ? "" : oldText);
+            } catch (Throwable t) {
+                throw new IOException("移动云盘最新名单不是有效 JSON，暂不上传");
+            }
+            if (!(root.opt("favorites") instanceof JSONArray)) {
+                throw new IOException("移动云盘最新名单缺少 favorites 数组，暂不上传");
+            }
+            for (String key : new String[]{"lyrics", "lyricOffsets", "deleted", "favoriteRemoved"}) {
+                if (root.has(key) && !(root.opt(key) instanceof JSONArray)) {
+                    throw new IOException("移动云盘名单 " + key + " 字段损坏，暂不上传");
+                }
+            }
+            LyricSync.Snapshot freshRemote = LyricSync.parseRemote(oldText);
+            synchronized (Favorite.STATE_LOCK) {
+                if (gen != generation) throw new IOException("已退出登录/切换账号，收藏同步已取消");
+                LyricSync.applyRemoteNewer(app, freshRemote);
+            }
+        }
+        String stamp = new SimpleDateFormat("yyyyMMdd-HHmmss-SSS", Locale.US).format(new Date());
+        String name = FILE_PREFIX + "-" + stamp + FILE_SUFFIX;
+        final byte[] data;
+        synchronized (Favorite.STATE_LOCK) {
+            if (gen != generation) throw new IOException("已退出登录/切换账号，收藏同步已取消");
+            data = buildJson(app, items, baseRemoteJson).getBytes(StandardCharsets.UTF_8);
+        }
+        if (data.length > SLICE_SIZE) throw new IOException("favorites file too large");
+        try {
+            McloudClient.uploadFile(auth, "/", name, data);
+        } catch (Throwable t) {
+            Diag.log(app, "mcloud fav upload fail " + t.getClass().getSimpleName());
+            return null;
+        }
+        CloudList after = listMcloudFavorites(app, auth);
+        for (CloudFile f : after.files) {
+            if (name.equals(f.name)) return name;
+        }
+        Diag.log(app, "mcloud fav upload not visible after complete name=" + name);
+        return null;
+    }
+
+    /** 移动云盘收藏同步：复用天翼的 mergeFavorites / LyricSync / DeletedSync / FavTombstone / buildJson。 */
+    private static SyncResult syncInternalMcloud(Context app, boolean manual, int gen) throws Exception {
+        String auth = McloudClient.storedAuth(app);
+        if (auth.length() < 20) return fail("移动云盘未登录，请先登录再同步收藏");
+        SharedPreferences sp = app.getSharedPreferences(PREF, Context.MODE_PRIVATE);
+        boolean dirty, syncedOnce;
+        final long changeStamp;
+        synchronized (Favorite.STATE_LOCK) {
+            dirty = sp.getBoolean("dirty", false);
+            syncedOnce = sp.getBoolean("syncedOnce", false);
+            changeStamp = sp.getLong("changedAt", 0L);
+        }
+        List<Song> library = readLibrary(app);
+        boolean libraryLoaded = !library.isEmpty();
+        ArrayList<Favorite.Item> local = Favorite.exportItems(app, library);
+        ArrayList<FavTombstone> localRemoved = FavTombstone.load(app);
+        if (dirty && local.isEmpty() && localRemoved.isEmpty() && !libraryLoaded) {
+            return fail("曲库还没加载好，稍后再同步收藏");
+        }
+        CloudList cloud = listMcloudFavorites(app, auth);
+        CloudFile latest = cloud.latest;
+        boolean firstBaseline = !syncedOnce && latest != null;
+        ArrayList<Favorite.Item> remote = null;
+        LyricSync.Snapshot remoteLyrics = null;
+        ArrayList<DeletedSync.Event> remoteDeleted = null;
+        ArrayList<FavTombstone> remoteRemoved = new ArrayList<FavTombstone>();
+        if (latest != null) {
+            String text = downloadMcloudText(app, auth, latest.id);
+            remote = parseItems(text);
+            if (remote == null) return fail("移动云盘收藏名单读取失败，暂不改动本机收藏");
+            remoteRemoved = parseRemoved(text);
+            remoteLyrics = LyricSync.parseRemote(text);
+            remoteDeleted = DeletedSync.parseRemote(text);
+        }
+        if (gen != generation) return fail("已退出登录，收藏同步已取消");
+        Diag.log(app, "mcloud fav sync start local=" + local.size() + " remote="
+                + (remote == null ? -1 : remote.size()) + " cloud=" + cloud.files.size()
+                + " dirty=" + dirty + " synced=" + syncedOnce + " manual=" + manual
+                + " favRemovedLocal=" + localRemoved.size() + " favRemovedRemote=" + remoteRemoved.size()
+                + " deletedRemote=" + (remoteDeleted == null ? -1 : remoteDeleted.size())
+                + " baseline=" + firstBaseline);
+        if (sp.getLong("changedAt", 0L) != changeStamp) return fail("收藏在同步期间有改动，正在重试");
+        // 与天翼分支同一 P0 补洞：本地删除/歌词写入不再在锁外裸跑，切号与写点原子化。
+        final MergedFavorites merged;
+        final DeletedSync.MergeResult dm;
+        final boolean lyricUpload;
+        synchronized (Favorite.STATE_LOCK) {
+            if (gen != generation) return fail("已退出登录，收藏同步已取消");
+            if (sp.getLong("changedAt", 0L) != changeStamp) return fail("收藏在同步期间有改动，正在重试");
+            merged = mergeFavorites(remote, remoteRemoved, local, localRemoved);
+            dm = DeletedSync.mergeRemote(app, remoteDeleted);
+            LyricSync.applyRemoteNewer(app, remoteLyrics);
+            lyricUpload = LyricSync.needsUpload(app, remoteLyrics);
+        }
+        Diag.log(app, "mcloud deleted sync merge changed=" + dm.localChanged
+                + " appliedDel=" + dm.appliedDeleted + " appliedRest=" + dm.appliedRestored
+                + " upload=" + dm.needsUpload);
+        boolean deletedUpload = dm.needsUpload;
+        boolean favChanged = remote == null || !sameFavorites(merged.items, remote);
+        boolean removedChanged = remote == null ? !merged.removed.isEmpty() : !sameRemoved(merged.removed, remoteRemoved);
+        boolean needUpload = latest == null
+                ? (!merged.items.isEmpty() || !merged.removed.isEmpty() || lyricUpload || deletedUpload)
+                : (latest.legacy || favChanged || removedChanged || lyricUpload || deletedUpload);
+        Diag.log(app, "mcloud fav sync needUpload=" + needUpload + " latest=" + (latest != null)
+                + " legacy=" + (latest != null && latest.legacy)
+                + " favChanged=" + favChanged + " removedChanged=" + removedChanged
+                + " lyricUpload=" + lyricUpload + " deletedUpload=" + deletedUpload);
+        synchronized (Favorite.STATE_LOCK) {
+            if (gen != generation) return fail("已退出登录，收藏同步已取消");
+            if (sp.getLong("changedAt", 0L) != changeStamp) return fail("收藏在同步期间有改动，正在重试");
+            Favorite.replaceAll(app, merged.items);
+            FavTombstone.save(app, merged.removed);
+            if (needUpload) sp.edit().putBoolean("dirty", true).apply();
+        }
+        String uploaded = null;
+        if (needUpload) {
+            uploaded = uploadMcloudItems(app, auth, merged.items, cloud, gen);
+            if (uploaded == null) return fail("已合并本机与移动云盘数据，但上传失败，稍后自动重试");
+            if (gen != generation) return fail("已退出登录，收藏同步已取消");
+            deleteMcloudFiles(app, auth, cloud.files, null);
+        } else {
+            deleteMcloudFiles(app, auth, cloud.files, latest == null ? null : latest.id);
+        }
+        if (gen != generation) return fail("已退出登录，收藏同步已取消");
+        String activeName = uploaded != null ? uploaded : (latest == null ? "" : latest.name);
+        persistUploaded(sp, changeStamp, activeName);
+        String msg;
+        if (uploaded != null) msg = "已合并并上传 " + merged.items.size() + " 首收藏到移动云盘：" + uploaded;
+        else if (latest == null) msg = "移动云盘暂无收藏名单，本机也暂无收藏";
+        else msg = "已从移动云盘同步 " + merged.items.size() + " 首收藏（" + latest.name + "）";
+        Diag.log(app, "mcloud fav sync ok " + msg);
         return new SyncResult(true, msg);
     }
 
@@ -817,10 +1098,74 @@ public final class FavoritesSync {
         }
     }
 
-    private static String uploadItems(Context app, String cookies, List<Favorite.Item> items) throws Exception {
+    private static String uploadItems(Context app, String cookies, List<Favorite.Item> items,
+                                      CloudList cloud, int gen) throws Exception {
+        // 与 PC #uploadItems 一致：真正上传前重新列云盘 + 下载最新名单。
+        // 若其它设备在本次同步期间写了新名单，放弃本轮上传，按最新名单重新合并（绝不覆盖另一端的改动）。
+        CloudList fresh;
+        try {
+            fresh = listCloudFiles(app, cookies, false);
+        } catch (Exception e) {
+            Diag.log(app, "fav sync pre-upload list fail " + e.getClass().getSimpleName());
+            throw new IOException("上传前无法确认云端最新名单，暂不上传以免覆盖其它设备，稍后重试");
+        }
+        String priorId = cloud.latest == null ? "" : cloud.latest.id;
+        String freshId = fresh.latest == null ? "" : fresh.latest.id;
+        if (!priorId.equals(freshId)) {
+            Diag.log(app, "fav sync baseline changed before upload " + priorId + " -> " + freshId);
+            throw new UploadRetryException("云端名单在同步期间已有更新，正在重新合并");
+        }
+        cloud.files.clear();
+        cloud.files.addAll(fresh.files);
+        cloud.latest = fresh.latest;
+        String baseRemoteJson = null;
+        if (cloud.latest != null) {
+            // 总是用上传前刚下载的共享字段，不能拿第一次下载的旧 extras 覆盖手机端刚写的歌词/偏移。
+            String oldText;
+            try {
+                oldText = downloadText(app, cookies, cloud.latest.id);
+                baseRemoteJson = oldText;
+            } catch (Exception e) {
+                Diag.log(app, "fav sync pre-upload read fail " + e.getClass().getSimpleName());
+                throw new IOException("未能读取云端共享歌词/偏移，暂不上传以免丢失，稍后重试");
+            }
+            JSONObject root;
+            try {
+                root = new JSONObject(oldText == null ? "" : oldText);
+            } catch (Throwable t) {
+                throw new IOException("云盘最新名单不是有效 JSON，暂不上传以免丢失共享歌词/偏移");
+            }
+            if (!(root.opt("favorites") instanceof JSONArray)) {
+                throw new IOException("云盘最新名单缺少 favorites 数组，暂不上传以免丢失共享歌词/偏移");
+            }
+            for (String key : new String[]{"lyrics", "lyricOffsets", "deleted", "favoriteRemoved"}) {
+                if (root.has(key) && !(root.opt(key) instanceof JSONArray)) {
+                    throw new IOException("云盘最新名单的 " + key + " 字段损坏，暂不上传以免丢失共享数据");
+                }
+            }
+            LyricSync.Snapshot freshRemote = LyricSync.parseRemote(oldText);
+            // P0 修复：这里已跨过多次网络请求。只有仍属同一登录代次时，才能把远端歌词写进当前账号目录；
+            // 与 resetForLogout/切换账号同锁复核，旧账号的同步线程切号后绝不落盘。
+            synchronized (Favorite.STATE_LOCK) {
+                if (gen != generation) {
+                    throw new IOException("已退出登录/切换账号，收藏同步已取消");
+                }
+                // 重新按 id 合并本机与最新远端；只写账号层并广播刷新当前播放（设备层 canonical 不动）。
+                LyricSync.applyRemoteNewer(app, freshRemote);
+            }
+            Diag.log(app, "fav sync pre-upload reread lyrics=" + freshRemote.lyrics.size()
+                    + " offsets=" + freshRemote.offsets.size());
+        }
         String stamp = new SimpleDateFormat("yyyyMMdd-HHmmss-SSS", Locale.US).format(new Date());
         String name = FILE_PREFIX + "-" + stamp + FILE_SUFFIX;
-        byte[] data = buildJson(app, items).getBytes(StandardCharsets.UTF_8);
+        final byte[] data;
+        synchronized (Favorite.STATE_LOCK) {
+            if (gen != generation) {
+                throw new IOException("已退出登录/切换账号，收藏同步已取消");
+            }
+            // buildJson 会读取墓碑/歌词/删除事件；与切换账号同锁，避免把新账号的本机状态拼进旧账号上传。
+            data = buildJson(app, items, baseRemoteJson).getBytes(StandardCharsets.UTF_8);
+        }
         if (data.length > SLICE_SIZE) {
             throw new IOException("favorites file too large");
         }
@@ -845,7 +1190,7 @@ public final class FavoritesSync {
         return name;
     }
 
-    private static String buildJson(Context app, List<Favorite.Item> items) throws Exception {
+    private static String buildJson(Context app, List<Favorite.Item> items, String previousRemoteJson) throws Exception {
         JSONObject root = new JSONObject();
         root.put("app", "云盘音乐");
         root.put("format", 1);
@@ -871,7 +1216,7 @@ public final class FavoritesSync {
         // 同步标准 v2：取消收藏墓碑（addedAt 对 removedAt，时间较新者胜、相同时间删除优先）
         root.put("favoriteRemoved", FavTombstone.toJson(app));
         // 自定义歌词 + 歌词时间偏移随收藏名单一起云同步（旧版本会忽略这两个字段）
-        LyricSync.appendToJson(app, root);
+        LyricSync.appendToJson(app, root, previousRemoteJson);
         // 已从曲库删除/恢复的墓碑事件（9.9.8）
         DeletedSync.appendToJson(app, root);
         return root.toString(2);
@@ -911,7 +1256,7 @@ public final class FavoritesSync {
 
     private static List<Song> readLibrary(Context app) {
         ArrayList<Song> out = new ArrayList<>();
-        File file = new File(app.getFilesDir(), "library.json");
+        File file = AccountScope.libraryFile(app);
         if (!file.exists() || file.length() <= 0) {
             return out;
         }

@@ -42,6 +42,43 @@ public final class CloudUrlResolver {
     private CloudUrlResolver() {
     }
 
+    /** 9.19.16：天翼云盘里文件已被删除/移走（接口明确说找不到），不是网络抖动，不该反复重试。 */
+    public static class FileGoneException extends java.io.IOException {
+        public FileGoneException(String msg) {
+            super(msg);
+        }
+    }
+
+    public static final String FILE_GONE_MARK = "FILE_GONE:";
+
+    public static boolean isFileGone(Throwable t) {
+        return t instanceof FileGoneException;
+    }
+
+    private static boolean isMissingErrorText(String text) {
+        if (text == null) return false;
+        String low = text.toLowerCase(Locale.ROOT);
+        if (low.contains("invalidsessionkey") || low.contains("session")) return false;
+        return low.contains("filenotfound") || low.contains("file_not_found")
+                || low.contains("filenotexist") || low.contains("file_not_exist")
+                || low.contains("file_no_exist") || low.contains("notexist")
+                || low.contains("invalidfileid") || low.contains("filenotexist")
+                || low.contains("nofile") || low.contains("filemissing")
+                || low.contains("文件不存在") || low.contains("文件已被删除")
+                || low.contains("文件已删除") || low.contains("已被删除") || low.contains("文件不存在或已删除");
+    }
+
+    private static String shortErrorCode(String body) {
+        if (body == null) return "";
+        try {
+            JSONObject o = new JSONObject(body);
+            String code = o.optString("errorCode", o.optString("code", o.optString("resCode", o.optString("res_code", ""))));
+            if (code.length() > 0) return " [" + code + "]";
+        } catch (Throwable ignored) {
+        }
+        return "";
+    }
+
     public static String resolve(Context context, String songId) throws Exception {
         if (songId == null || songId.length() == 0) {
             throw new IllegalArgumentException("no song");
@@ -51,6 +88,9 @@ public final class CloudUrlResolver {
         String err = null;
         String finalUrl = null;
         String src = "";
+        int goneHints = 0;
+        String goneDetail = "";
+        boolean anyUrlObtained = false;
 
         // 路径 1：老接口 getFileInfo
         try {
@@ -58,6 +98,7 @@ public final class CloudUrlResolver {
             String downloadUrl = extractDownloadUrl(body);
             src = "info";
             if (downloadUrl != null && downloadUrl.length() > 0) {
+                anyUrlObtained = true;
                 if (downloadUrl.startsWith("//")) {
                     downloadUrl = "https:" + downloadUrl;
                 }
@@ -73,9 +114,17 @@ public final class CloudUrlResolver {
                 }
             } else {
                 err = "no downloadUrl";
+                if (isMissingErrorText(body)) {
+                    goneHints++;
+                    goneDetail = shortErrorCode(body);
+                }
             }
         } catch (Throwable t) {
             err = t.getClass().getSimpleName() + " " + t.getMessage();
+            if (isFileGone(t)) {
+                goneHints++;
+                goneDetail = t.getMessage() == null ? "" : t.getMessage();
+            }
         }
 
         // 路径 2：网页“下载”按钮接口，仅在路径 1 失败时兜底
@@ -85,6 +134,7 @@ public final class CloudUrlResolver {
                         System.currentTimeMillis(), songId), cookies, UA);
                 String fast = extractFileDownloadUrl(fastBody);
                 if (fast != null && fast.length() > 0) {
+                    anyUrlObtained = true;
                     if (fast.startsWith("//")) {
                         fast = "https:" + fast;
                     }
@@ -104,14 +154,27 @@ public final class CloudUrlResolver {
                 } else if (err == null) {
                     err = "no downloadUrl";
                 }
+                if ((fast == null || fast.length() == 0) && isMissingErrorText(fastBody)) {
+                    goneHints++;
+                    if (goneDetail.length() == 0) goneDetail = shortErrorCode(fastBody);
+                }
             } catch (Throwable t) {
                 if (err == null) {
                     err = t.getClass().getSimpleName() + " " + t.getMessage();
+                }
+                if (isFileGone(t)) {
+                    goneHints++;
+                    if (goneDetail.length() == 0) goneDetail = t.getMessage() == null ? "" : t.getMessage();
                 }
             }
         }
 
         if (finalUrl == null) {
+            // 只要任一接口曾返回过真实下载地址（哪怕后续重定向失败/超时），就不能判定文件已被删除；
+            // 仅当两路最终都没有任何 URL 且至少一路明确 FileNotFound 时才归为 FileGone。
+            if (goneHints > 0 && !anyUrlObtained) {
+                throw new FileGoneException("云盘里已找不到该文件" + (goneDetail.length() == 0 ? "" : "（" + goneDetail + "）"));
+            }
             throw new java.io.IOException(err == null ? "no url" : err);
         }
         Diag.log(app, "native url src=" + src + " host=" + hostOf(finalUrl)
@@ -180,7 +243,21 @@ public final class CloudUrlResolver {
                     continue;
                 }
                 if (code != 200) {
-                    throw new IllegalStateException("http " + code);
+                    in = conn.getErrorStream();
+                    String errBody = "";
+                    if (in != null) {
+                        ByteArrayOutputStream eb = new ByteArrayOutputStream();
+                        byte[] ebuf = new byte[4096];
+                        int en;
+                        while (eb.size() < 64 * 1024 && (en = in.read(ebuf)) > 0) {
+                            eb.write(ebuf, 0, en);
+                        }
+                        errBody = new String(eb.toByteArray(), StandardCharsets.UTF_8);
+                    }
+                    if (isMissingErrorText(errBody)) {
+                        throw new FileGoneException("云盘文件不存在或已删除（HTTP " + code + shortErrorCode(errBody) + "）");
+                    }
+                    throw new IllegalStateException("http " + code + shortErrorCode(errBody));
                 }
                 in = conn.getInputStream();
                 ByteArrayOutputStream out = new ByteArrayOutputStream();

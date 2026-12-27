@@ -50,6 +50,7 @@ public class CoverCache {
     };
     private static final ExecutorService POOL = Executors.newFixedThreadPool(2);
     private static final Set<String> IN_FLIGHT = Collections.synchronizedSet(new HashSet<String>());
+    private static final Object COVER_LOCK = new Object();
     /** 同一 id 正在下载时后来的调用者在这里排队，完成后统一回调（以前第二个请求会被直接丢掉）。 */
     private static final java.util.Map<String, java.util.List<Callback>> WAITERS =
             new java.util.concurrent.ConcurrentHashMap<String, java.util.List<Callback>>();
@@ -97,44 +98,46 @@ public class CoverCache {
             }
         }
         final String id = song.id;
-        if (!IN_FLIGHT.add(id)) {
-            java.util.List<Callback> wait = WAITERS.get(id);
-            if (wait == null) {
-                wait = new java.util.ArrayList<Callback>();
-                WAITERS.put(id, wait);
+        // 9.19.29：注册/完成等待队列与 IN_FLIGHT 在同一把锁内，避免新请求刚加入就被旧 worker 的 remove 丢掉。
+        synchronized (COVER_LOCK) {
+            if (!IN_FLIGHT.add(id)) {
+                java.util.List<Callback> wait = WAITERS.get(id);
+                if (wait == null) {
+                    wait = new java.util.ArrayList<Callback>();
+                    WAITERS.put(id, wait);
+                }
+                if (callback != null) wait.add(callback);
+                return;
             }
-            if (callback != null) {
-                wait.add(callback);
-            }
-            return;
+            WAITERS.put(id, new java.util.ArrayList<Callback>());
         }
-        WAITERS.put(id, new java.util.ArrayList<Callback>());
         POOL.execute(new Runnable() {
             @Override
             public void run() {
+                Bitmap bitmap = null;
                 try {
                     byte[] bytes = fetchBytes(song.name);
-                    if (bytes == null) {
-                        return;
+                    if (bytes != null) {
+                        write(file, bytes);
+                        bitmap = decodeSample(file);
+                        if (bitmap != null) MEM.put(id, bitmap);
                     }
-                    write(file, bytes);
-                    Bitmap bitmap = decodeSample(file);
-                    if (bitmap != null) {
-                        MEM.put(id, bitmap);
-                        callback.onCover(id, bitmap);
-                        java.util.List<Callback> wait = WAITERS.remove(id);
-                        if (wait != null) {
-                            for (Callback cb : wait) {
-                                try {
-                                    cb.onCover(id, bitmap);
-                                } catch (Throwable ignored) {
-                                }
-                            }
+                } catch (Throwable ignored) {
+                } finally {
+                    final java.util.List<Callback> wait;
+                    synchronized (COVER_LOCK) {
+                        IN_FLIGHT.remove(id);
+                        wait = WAITERS.remove(id);
+                    }
+                    // 失败也回调 null，等待者不会永远挂在加载中；成功时先通知原请求再通知后来等待者。
+                    if (callback != null) {
+                        try { callback.onCover(id, bitmap); } catch (Throwable ignored) { }
+                    }
+                    if (wait != null) {
+                        for (Callback cb : wait) {
+                            try { cb.onCover(id, bitmap); } catch (Throwable ignored) { }
                         }
                     }
-                } finally {
-                    IN_FLIGHT.remove(id);
-                    WAITERS.remove(id);
                 }
             }
         });

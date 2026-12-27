@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<network-security-config>
+    <!-- 发布包默认禁止明文 HTTP；酷我 LX 音源真实返回 kw-er.kuwo.cn / kw-lv.kuwo.cn 等 HTTP CDN，
+         只对这个已观察到的音乐域名族放行（其它站点仍必须 HTTPS）。 -->
+    <base-config cleartextTrafficPermitted="false">
+        <trust-anchors>
+            <certificates src="system" />
+        </trust-anchors>
+    </base-config>
+    <domain-config cleartextTrafficPermitted="true">
+        <domain includeSubdomains="true">kuwo.cn</domain>
+    </domain-config>
+</network-security-config>

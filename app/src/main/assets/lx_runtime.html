@@ -1,0 +1,399 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>LX Music runtime</title></head>
+<body>
+<script>
+(function () {
+  'use strict';
+  var EVENT_NAMES = {
+    request: 'request', inited: 'inited', updateAlert: 'updateAlert', error: 'error',
+    onlineChanged: 'onlineChanged', showConfigView: 'showConfigView',
+    showUpdateAlert: 'showUpdateAlert', configView: 'configView'
+  };
+  var LX_VERSION = '2.0.0';
+  var scripts = new Map();
+  var pendingHttp = new Map();
+  var seq = 0;
+
+  function looksLikeJson(text) {
+    var s = String(text == null ? '' : text).trim();
+    return (s.charAt(0) === '{' && s.charAt(s.length - 1) === '}') ||
+      (s.charAt(0) === '[' && s.charAt(s.length - 1) === ']') ||
+      /^"[^"]*"$/.test(s);
+  }
+  function errorText(e) {
+    if (e && typeof e === 'object' && e.message) return String(e.message);
+    var s = String(e == null ? '未知错误' : e);
+    return s.length > 240 ? s.slice(0, 240) + '…' : s;
+  }
+  function jsonSafe(v) {
+    try { var s = JSON.stringify(v); return s === undefined ? 'null' : s; }
+    catch (e) { return JSON.stringify({ message: errorText(e) }); }
+  }
+  function emit(scriptId, type, data) {
+    try {
+      if (window.AndroidLx && typeof window.AndroidLx.scriptEvent === 'function') {
+        window.AndroidLx.scriptEvent(scriptId, type, typeof data === 'string' ? data : jsonSafe(data));
+      }
+    } catch (e) { /* ignore */ }
+  }
+
+  /* ------------------------------- Buffer ------------------------------- */
+  function utf8Encode(s) {
+    if (typeof TextEncoder !== 'undefined') return new TextEncoder().encode(s);
+    var out = [], i, c;
+    for (i = 0; i < s.length; i++) {
+      c = s.charCodeAt(i);
+      if (c < 128) out.push(c);
+      else if (c < 2048) out.push(192 | (c >> 6), 128 | (c & 63));
+      else if (c >= 55296 && c <= 56319 && i + 1 < s.length) {
+        var c2 = s.charCodeAt(++i);
+        var cp = 65536 + ((c - 55296) << 10) + (c2 - 56320);
+        out.push(240 | (cp >> 18), 128 | ((cp >> 12) & 63), 128 | ((cp >> 6) & 63), 128 | (cp & 63));
+      } else out.push(224 | (c >> 12), 128 | ((c >> 6) & 63), 128 | (c & 63));
+    }
+    return new Uint8Array(out);
+  }
+  function utf8Decode(bytes) {
+    if (typeof TextDecoder !== 'undefined') return new TextDecoder('utf-8').decode(bytes);
+    var out = '', i = 0;
+    while (i < bytes.length) {
+      var c = bytes[i++];
+      if (c < 128) out += String.fromCharCode(c);
+      else if (c < 224) out += String.fromCharCode(((c & 31) << 6) | (bytes[i++] & 63));
+      else if (c < 240) out += String.fromCharCode(((c & 15) << 12) | ((bytes[i++] & 63) << 6) | (bytes[i++] & 63));
+      else {
+        var cp = ((c & 7) << 18) | ((bytes[i++] & 63) << 12) | ((bytes[i++] & 63) << 6) | (bytes[i++] & 63);
+        cp -= 65536;
+        out += String.fromCharCode(55296 + (cp >> 10), 56320 + (cp & 1023));
+      }
+    }
+    return out;
+  }
+  function b64ToBytes(s) {
+    var bin = atob(String(s || '').replace(/\s+/g, ''));
+    var out = new Uint8Array(bin.length);
+    for (var i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+    return out;
+  }
+  function bytesToB64(bytes) {
+    var s = '', chunk = 0x8000;
+    for (var i = 0; i < bytes.length; i += chunk) {
+      s += String.fromCharCode.apply(null, bytes.subarray(i, Math.min(bytes.length, i + chunk)));
+    }
+    return btoa(s);
+  }
+  function hexToBytes(s) {
+    var out = new Uint8Array(Math.floor(s.length / 2));
+    for (var i = 0; i < out.length; i++) out[i] = parseInt(s.substr(i * 2, 2), 16);
+    return out;
+  }
+  function bytesToHex(bytes) {
+    var out = '';
+    for (var i = 0; i < bytes.length; i++) out += ('0' + bytes[i].toString(16)).slice(-2);
+    return out;
+  }
+
+  class Buffer extends Uint8Array {
+    static from(input, encoding) {
+      if (input instanceof Buffer) return new Buffer(input);
+      if (input instanceof Uint8Array) return new Buffer(input);
+      if (input instanceof ArrayBuffer) return new Buffer(new Uint8Array(input));
+      if (Array.isArray(input)) return new Buffer(input);
+      if (input == null) return new Buffer(0);
+      if (typeof input === 'string') {
+        var enc = String(encoding || 'utf8').toLowerCase();
+        if (enc === 'base64') return new Buffer(b64ToBytes(input));
+        if (enc === 'hex') return new Buffer(hexToBytes(input));
+        if (enc === 'latin1' || enc === 'binary') {
+          var a = new Uint8Array(input.length);
+          for (var i = 0; i < input.length; i++) a[i] = input.charCodeAt(i) & 255;
+          return new Buffer(a);
+        }
+        return new Buffer(utf8Encode(input));
+      }
+      return new Buffer(utf8Encode(String(input)));
+    }
+    static isBuffer(o) { return o instanceof Uint8Array; }
+    static alloc(n) { return new Buffer(Math.max(0, Number(n) || 0)); }
+    static concat(list, total) {
+      if (!Array.isArray(list)) return new Buffer(0);
+      if (total == null) {
+        total = 0;
+        for (var i = 0; i < list.length; i++) total += list[i] ? list[i].length : 0;
+      }
+      var out = new Buffer(total), off = 0;
+      for (var j = 0; j < list.length; j++) {
+        var b = list[j];
+        if (!b) continue;
+        out.set(b, off);
+        off += b.length;
+      }
+      return out.subarray(0, off);
+    }
+    toString(encoding) {
+      var enc = String(encoding || 'utf8').toLowerCase();
+      if (enc === 'base64') return bytesToB64(this);
+      if (enc === 'hex') return bytesToHex(this);
+      if (enc === 'latin1' || enc === 'binary') {
+        var s = '';
+        for (var i = 0; i < this.length; i++) s += String.fromCharCode(this[i]);
+        return s;
+      }
+      return utf8Decode(this);
+    }
+  }
+  function toBuf(v) { return v instanceof Uint8Array ? Buffer.from(v) : Buffer.from(v == null ? '' : v); }
+
+  /* ------------------------------- HTTP ------------------------------- */
+  function normalizeRequest(url, options) {
+    var o = options || {};
+    var headers = {};
+    var h = o.headers || {};
+    Object.keys(h).forEach(function (k) { headers[k] = String(h[k] == null ? '' : h[k]); });
+    var method = String(o.method || 'GET').toUpperCase();
+    var timeout = Math.max(500, Math.min(Number(o.timeout) || 15000, 25000));
+    var body = null, bodyBase64 = false;
+    if (o.form != null) {
+      if (typeof o.form === 'string') body = o.form;
+      else {
+        var params = new URLSearchParams();
+        Object.keys(o.form).forEach(function (k) {
+          var v = o.form[k];
+          if (Array.isArray(v)) v.forEach(function (x) { params.append(k, String(x)); });
+          else if (v != null) params.append(k, String(v));
+        });
+        body = params.toString();
+      }
+      var hasCt = Object.keys(headers).some(function (k) { return k.toLowerCase() === 'content-type'; });
+      if (!hasCt) headers['Content-Type'] = 'application/x-www-form-urlencoded';
+    } else if (o.body != null) {
+      if (typeof o.body === 'string') body = o.body;
+      else if (o.body instanceof Uint8Array) { body = bytesToB64(o.body); bodyBase64 = true; }
+      else if (o.body instanceof URLSearchParams) body = o.body.toString();
+      else {
+        body = JSON.stringify(o.body);
+        var hasCt2 = Object.keys(headers).some(function (k) { return k.toLowerCase() === 'content-type'; });
+        if (!hasCt2) headers['Content-Type'] = 'application/json';
+      }
+    }
+    return { url: String(url), method: method, headers: headers, body: body, bodyBase64: bodyBase64, timeout: timeout };
+  }
+
+  function lxRequest(url, options, callback) {
+    var cb = typeof callback === 'function' ? callback : null;
+    var reqId = 'h' + (++seq);
+    var payload;
+    try { payload = normalizeRequest(url, options); }
+    catch (e) {
+      if (cb) setTimeout(function () { cb(e); }, 0);
+      return Promise.reject(e);
+    }
+    var promise = new Promise(function (resolve, reject) {
+      pendingHttp.set(reqId, { resolve: resolve, reject: reject, cb: cb });
+    });
+    if (cb) promise.catch(function () {});
+    try {
+      if (window.AndroidLx && typeof window.AndroidLx.http === 'function') {
+        window.AndroidLx.http(reqId, JSON.stringify(payload));
+      } else {
+        var pm = pendingHttp.get(reqId); pendingHttp.delete(reqId);
+        var err = new Error('LX HTTP 桥未就绪');
+        if (pm) {
+          if (pm.cb) pm.cb(err);
+          pm.reject(err);
+        }
+      }
+    } catch (e) {
+      var p2 = pendingHttp.get(reqId); pendingHttp.delete(reqId);
+      if (p2) {
+        if (p2.cb) p2.cb(e);
+        p2.reject(e);
+      }
+    }
+    return promise;
+  }
+
+  function httpDone(reqId, raw) {
+    var p = pendingHttp.get(reqId);
+    if (!p) return;
+    pendingHttp.delete(reqId);
+    var env;
+    try { env = JSON.parse(raw); } catch (e) { env = { error: 'HTTP 响应无效' }; }
+    if (env && env.error) {
+      var err = new Error(String(env.error));
+      if (p.cb) p.cb(err);
+      p.reject(err);
+      return;
+    }
+    var body = env.body;
+    if (typeof body === 'string' && looksLikeJson(body)) {
+      try { body = JSON.parse(body); } catch (e) { /* keep string */ }
+    }
+    var resp = { statusCode: env.statusCode || 0, headers: env.headers || {}, body: body };
+    if (p.cb) {
+      try { p.cb(null, resp, body); } catch (e) { /* ignore callback error */ }
+    }
+    p.resolve(resp);
+  }
+
+  function fetchShim(input, init) {
+    var url = typeof input === 'string' ? input : (input && input.url) || '';
+    var opts = init || {};
+    return new Promise(function (resolve, reject) {
+      lxRequest(url, opts, function (err, resp, body) {
+        if (err) return reject(err);
+        resolve({
+          ok: resp.statusCode >= 200 && resp.statusCode < 300,
+          status: resp.statusCode,
+          headers: { get: function (k) { return resp.headers[String(k).toLowerCase()] || ''; } },
+          text: function () { return Promise.resolve(typeof body === 'string' ? body : JSON.stringify(body)); },
+          json: function () { return Promise.resolve(body); }
+        });
+      });
+    });
+  }
+
+  /* ------------------------------- Utils ------------------------------- */
+  var utils = {
+    buffer: {
+      from: function (input, encoding) { return Buffer.from(input, encoding); },
+      bufToString: function (buf, encoding) {
+        if (typeof buf === 'string') return buf;
+        return Buffer.from(buf).toString(encoding || 'utf8');
+      }
+    },
+    crypto: {
+      md5: function (str) {
+        return String(window.AndroidLx.md5(String(str == null ? '' : str)));
+      },
+      randomBytes: function (size) {
+        var n = Math.max(0, Number(size) || 0);
+        return Buffer.from(window.AndroidLx.randomBytes(n), 'base64');
+      },
+      aesEncrypt: function (data, mode, key, iv) {
+        var db = toBuf(data == null ? '' : data);
+        var kb = key instanceof Uint8Array ? Buffer.from(key) : Buffer.from(String(key == null ? '' : key), 'utf8');
+        var ib = (iv == null || iv === '') ? new Buffer(0) :
+          (iv instanceof Uint8Array ? Buffer.from(iv) : Buffer.from(String(iv), 'utf8'));
+        var out = window.AndroidLx.aesEncrypt(db.toString('base64'), String(mode || 'aes-128-cbc'),
+          kb.toString('base64'), ib.toString('base64'));
+        return Buffer.from(out, 'base64');
+      },
+      rsaEncrypt: function (data, key, padding) {
+        var db = toBuf(data == null ? '' : data);
+        var kt = key instanceof Uint8Array ? Buffer.from(key).toString('utf8') : String(key == null ? '' : key);
+        var out = window.AndroidLx.rsaEncrypt(db.toString('base64'), kt, String(padding || ''));
+        return Buffer.from(out, 'base64');
+      }
+    },
+    zlib: {
+      inflate: function (data) {
+        var b = toBuf(data == null ? '' : data);
+        return Promise.resolve(Buffer.from(window.AndroidLx.zlib('inflate', b.toString('base64')), 'base64'));
+      },
+      deflate: function (data) {
+        var b = toBuf(data == null ? '' : data);
+        return Promise.resolve(Buffer.from(window.AndroidLx.zlib('deflate', b.toString('base64')), 'base64'));
+      }
+    },
+    request: lxRequest
+  };
+
+  /* ------------------------------- Boot / call ------------------------------- */
+  function boot(scriptId, code, metaStr) {
+    if (scripts.has(scriptId)) return true;
+    var meta = {};
+    try { meta = JSON.parse(metaStr || '{}'); } catch (e) { meta = {}; }
+    meta.rawScript = code;
+    var state = { handlers: {}, inited: false, failed: false };
+    scripts.set(scriptId, state);
+    var lx = {
+      version: LX_VERSION,
+      env: 'desktop',
+      currentScriptInfo: meta,
+      EVENT_NAMES: EVENT_NAMES,
+      on: function (event, handler) {
+        if (typeof handler === 'function') state.handlers[event] = handler;
+      },
+      send: function (event, data) {
+        if (event === EVENT_NAMES.inited) {
+          if (state.inited || state.failed) return;
+          state.inited = true;
+          emit(scriptId, 'inited', data);
+        } else if (event === EVENT_NAMES.error) {
+          state.failed = true;
+          emit(scriptId, 'error', data && data.message ? data.message : data);
+        }
+      },
+      request: lxRequest,
+      utils: utils
+    };
+    var consoleShim = { log: function () {}, warn: function () {}, error: function () {}, info: function () {}, debug: function () {} };
+    var sandbox = {
+      lx: lx, console: consoleShim,
+      setTimeout: setTimeout, clearTimeout: clearTimeout,
+      setInterval: setInterval, clearInterval: clearInterval,
+      queueMicrotask: queueMicrotask, URL: URL, URLSearchParams: URLSearchParams,
+      TextEncoder: TextEncoder, TextDecoder: TextDecoder, atob: atob, btoa: btoa,
+      Buffer: Buffer, fetch: fetchShim,
+      Uint8Array: Uint8Array, ArrayBuffer: ArrayBuffer, DataView: DataView
+    };
+    sandbox.globalThis = sandbox;
+    try {
+      var fn = new Function('globalThis', 'lx', 'window', 'self', 'document', 'console',
+        'setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'queueMicrotask',
+        'URL', 'URLSearchParams', 'TextEncoder', 'TextDecoder', 'atob', 'btoa',
+        'Buffer', 'fetch', code);
+      fn(sandbox, lx, undefined, undefined, undefined, consoleShim,
+        setTimeout, clearTimeout, setInterval, clearInterval, queueMicrotask,
+        URL, URLSearchParams, TextEncoder, TextDecoder, atob, btoa, Buffer, fetchShim);
+    } catch (e) {
+      state.failed = true;
+      emit(scriptId, 'error', errorText(e));
+    }
+    return true;
+  }
+
+  function call(scriptId, action, source, infoJson, callId) {
+    function finish(obj) {
+      try {
+        if (window.AndroidLx && typeof window.AndroidLx.callDone === 'function') {
+          window.AndroidLx.callDone(callId, JSON.stringify(obj));
+        }
+      } catch (e) { /* ignore */ }
+    }
+    var st = scripts.get(scriptId);
+    if (!st || typeof st.handlers.request !== 'function') {
+      finish({ ok: false, error: '脚本未注册 request 处理函数' });
+      return;
+    }
+    var info = {};
+    try { info = JSON.parse(infoJson || '{}'); } catch (e) { info = {}; }
+    Promise.resolve().then(function () {
+      return st.handlers.request({ action: action, source: source, info: info });
+    }).then(function (v) {
+      if (v === undefined) v = null;
+      var text;
+      try { text = JSON.stringify({ ok: true, value: v }); }
+      catch (e) { finish({ ok: false, error: '返回值无法序列化' }); return; }
+      try {
+        if (window.AndroidLx && typeof window.AndroidLx.callDone === 'function') {
+          window.AndroidLx.callDone(callId, text);
+        }
+      } catch (e) { /* ignore */ }
+    }, function (e) {
+      finish({ ok: false, error: errorText(e) });
+    });
+  }
+
+  window.__lxRuntime = {
+    boot: boot, call: call, _httpDone: httpDone, _lxRequest: lxRequest,
+    hasHandler: function (id) {
+      var s = scripts.get(id);
+      return !!(s && typeof s.handlers.request === 'function');
+    },
+    _scripts: scripts
+  };
+})();
+</script>
+</body></html>
