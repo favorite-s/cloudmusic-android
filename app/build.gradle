@@ -37,8 +37,8 @@ android {
         applicationId 'com.grok.cloudmusic'
         minSdk 24
         targetSdk 34
-        versionCode 1078
-        versionName '10.2.0'
+        versionCode 1081
+        versionName '10.2.3'
         // 原创作者署名（写入 BuildConfig / AndroidManifest meta-data / 设置页）
         buildConfigField "String", "APP_AUTHOR", "\"栖叶\""
         buildConfigField "String", "APP_COPYRIGHT", "\"© 2026 栖叶\""
@@ -60,8 +60,8 @@ android {
             if (keystorePropsFile.exists()) {
                 signingConfig signingConfigs.release
             }
-            // 发布包不含悬浮窗权限/桌面歌词，降低报毒与应用市场审核风险
-            buildConfigField "boolean", "FLOAT_LYRIC", "false"
+            // 按用户要求恢复播放页桌面歌词入口；首次点击会引导用户自行授予悬浮窗权限。
+            buildConfigField "boolean", "FLOAT_LYRIC", "true"
         }
     }
 

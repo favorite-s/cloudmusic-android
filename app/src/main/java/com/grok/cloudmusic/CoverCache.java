@@ -48,14 +48,15 @@ public class CoverCache {
             return value.getByteCount();
         }
     };
-    private static final ExecutorService POOL = Executors.newFixedThreadPool(2);
+    // 10.2.3：首装无缓存时列表可见封面要同时经历“搜歌→取图”两次 TLS 往返；原 2 线程偏慢，提升到 4 线程并行。
+    private static final ExecutorService POOL = Executors.newFixedThreadPool(4);
     private static final Set<String> IN_FLIGHT = Collections.synchronizedSet(new HashSet<String>());
     private static final Object COVER_LOCK = new Object();
     /** 同一 id 正在下载时后来的调用者在这里排队，完成后统一回调（以前第二个请求会被直接丢掉）。 */
     private static final java.util.Map<String, java.util.List<Callback>> WAITERS =
             new java.util.concurrent.ConcurrentHashMap<String, java.util.List<Callback>>();
     /** 网易云对短时间连发会返回纯文本（限流），所有请求串一个最小间隔闸门。 */
-    private static final long NET_GAP_MS = 180L;
+    private static final long NET_GAP_MS = 120L;
     private static long lastNetAt;
 
     public static File fileFor(Context context, String id) {
@@ -119,7 +120,8 @@ public class CoverCache {
                     byte[] bytes = fetchBytes(song.name);
                     if (bytes != null) {
                         write(file, bytes);
-                        bitmap = decodeSample(file);
+                        // 刚从网络拿到字节，直接在内存中解码，省去写盘后立刻重读一次；磁盘副本仍保留供下次冷启动秒开。
+                        bitmap = decodeBytes(bytes);
                         if (bitmap != null) MEM.put(id, bitmap);
                     }
                 } catch (Throwable ignored) {
@@ -263,7 +265,26 @@ public class CoverCache {
                 pic = artists.optJSONObject(0).optString("img1v1Url", "");
             }
         }
-        return pic == null ? "" : pic;
+        // 10.2.1：网易 cloudsearch 返回的 picUrl 仍可能是 http://p1.music.126.net/...，
+        // Release 禁止明文 HTTP 时会直接被系统拦截，表现为卸载重装后所有封面空白（旧缓存掩盖了问题）。
+        // 网易图片 CDN 支持 HTTPS，统一切到 HTTPS；只升级协议，不改图片地址/域名。
+        return securePic(pic == null ? "" : pic);
+    }
+
+    private static String securePic(String url) {
+        if (url == null) return "";
+        String u = url.trim();
+        if (u.startsWith("http://")) {
+            try {
+                URL parsed = new URL(u);
+                String host = parsed.getHost();
+                if (host != null && (host.equals("music.126.net") || host.endsWith(".music.126.net"))) {
+                    return "https://" + u.substring("http://".length());
+                }
+            } catch (Exception ignored) {
+            }
+        }
+        return u;
     }
 
     /** 文件名 → 搜索词：去扩展名、去 [mqms2]、(2) 这类噪声。 */
@@ -336,6 +357,23 @@ public class CoverCache {
             opts.inSampleSize = bounds.outWidth > 300 ? 2 : 1;
             opts.inPreferredConfig = Bitmap.Config.RGB_565;
             return BitmapFactory.decodeFile(file.getAbsolutePath(), opts);
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    private static Bitmap decodeBytes(byte[] bytes) {
+        try {
+            BitmapFactory.Options bounds = new BitmapFactory.Options();
+            bounds.inJustDecodeBounds = true;
+            BitmapFactory.decodeByteArray(bytes, 0, bytes.length, bounds);
+            if (bounds.outWidth <= 0) {
+                return null;
+            }
+            BitmapFactory.Options opts = new BitmapFactory.Options();
+            opts.inSampleSize = bounds.outWidth > 300 ? 2 : 1;
+            opts.inPreferredConfig = Bitmap.Config.RGB_565;
+            return BitmapFactory.decodeByteArray(bytes, 0, bytes.length, opts);
         } catch (Exception e) {
             return null;
         }
