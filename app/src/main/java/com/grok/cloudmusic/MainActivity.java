@@ -4347,27 +4347,58 @@ private void resumeFromPrefs() {
     }
 
     private void applySort() {
-        java.util.Comparator<Song> cmp = sortComparator();
+        long started = android.os.SystemClock.uptimeMillis();
+        int mode = sortMode;
+        final java.util.IdentityHashMap<Song, String> sortKeys = new java.util.IdentityHashMap<>();
+        if (mode == 1 || mode == 2) {
+            // 10.2.5：以前每次 compare 都重新 SongName.of（拆分/正则整理），1500+ 首排序要算两三万次导致点击卡顿。
+            // 每首歌只计算一次排序键，比较器只读缓存；默认扫描顺序与文件大小无需解析。
+            boolean organize = Organize.enabled(this);
+            for (Song s : all) {
+                if (s == null) continue;
+                String[] pair = SongName.of(s, organize);
+                if (mode == 1) {
+                    sortKeys.put(s, pair[1].length() == 0 ? (s.name == null ? "" : s.name) : pair[1]);
+                } else {
+                    sortKeys.put(s, pair[0].length() == 0 ? "未知歌手" : pair[0]);
+                }
+            }
+        }
+        java.util.Comparator<Song> cmp = sortComparator(sortKeys, mode);
         if (cmp != null) {
             java.util.Collections.sort(all, cmp);
         }
         applyFilter();
         updateLibraryStatus();
+        Diag.log(this, "sort mode=" + mode + " n=" + all.size() + " ms="
+                + (android.os.SystemClock.uptimeMillis() - started));
     }
 
     private java.util.Comparator<Song> sortComparator() {
-        if (sortMode == 0) {
+        return sortComparator(null, sortMode);
+    }
+
+    private java.util.Comparator<Song> sortComparator(
+            final java.util.IdentityHashMap<Song, String> precomputed, final int mode) {
+        if (mode == 0) {
             return (a, b) -> Integer.compare(
                     scanOrder.containsKey(a.id) ? scanOrder.get(a.id) : Integer.MAX_VALUE,
                     scanOrder.containsKey(b.id) ? scanOrder.get(b.id) : Integer.MAX_VALUE);
         }
-        if (sortMode == 1) {
-            return (a, b) -> displayName(a).compareToIgnoreCase(displayName(b));
-        }
-        if (sortMode == 2) {
+        if (mode == 1 || mode == 2) {
+            if (precomputed != null) {
+                return (a, b) -> {
+                    String ka = precomputed.get(a);
+                    String kb = precomputed.get(b);
+                    return (ka == null ? "" : ka).compareToIgnoreCase(kb == null ? "" : kb);
+                };
+            }
+            if (mode == 1) {
+                return (a, b) -> displayName(a).compareToIgnoreCase(displayName(b));
+            }
             return (a, b) -> artistOf(a).compareToIgnoreCase(artistOf(b));
         }
-        if (sortMode == 3) {
+        if (mode == 3) {
             return (a, b) -> Long.compare(a.size, b.size);
         }
         return null;
