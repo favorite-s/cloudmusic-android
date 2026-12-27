@@ -25,6 +25,14 @@ public class NonMusic {
                 return true;
             }
         }
+        // 10.2.6：自动整理开启时隐藏“dd-270097629_2.mp3”这种纯数字资源编号占位项。
+        // 它们是失效/无意义的编号名，不是正常歌曲；只从列表显示中过滤，不删除云盘文件，也不动收藏数据。
+        // 阈值 6 位，保留 9277、2024 等正常短数字歌名；含中文的“3号0807”也不会误杀。
+        String[] pair = SongName.split(name);
+        String title = SongName.organizeTitle(pair[1]);
+        if (title.matches("\\d{6,}")) {
+            return true;
+        }
         return text.matches(".*第[0-9一二三四五六七八九十百千]+[集课讲回章节].*");
     }
 }
