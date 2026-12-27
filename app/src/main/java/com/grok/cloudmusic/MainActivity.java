@@ -192,6 +192,10 @@ public class MainActivity extends Activity {
     private TextView tabDeviceView;
     private ViewPager2 pager;
     private int tabIndex;
+    /** 10.2.11：自定义明确滑动识别，替代过于敏感的 ViewPager2 默认手势。 */
+    private float swipeStartX;
+    private float swipeStartY;
+    private boolean swipeConsumed;
     private int scrollLocal;
     private int scrollFav;
     // ---- 第二版：主页第三个「在线」标签 ----
@@ -525,18 +529,20 @@ public class MainActivity extends Activity {
 
         pager = new ViewPager2(this);
         pager.setOrientation(ViewPager2.ORIENTATION_HORIZONTAL);
-        pager.setUserInputEnabled(true);
+        // 10.2.11：关闭 ViewPager2 默认的低门槛横向手势，改由 Activity 统一识别“明确、单向、足够长”的滑动，
+        // 避免上下滑列表时手稍斜就误翻页；tab 点击仍走 smoothScroll。
+        pager.setUserInputEnabled(false);
         pager.setOffscreenPageLimit(1);
         pager.setAdapter(new PagesAdapter());
-        // 切换页面时做淡入淡出 + 轻微缩放 + 4% 视差位移，手势跟手且点击切换有细腻过渡。
+        // 恢复温和的淡入淡出 + 轻微缩放；去掉上一版位移，避免页面越界/露出相邻页细条和文字重影。
         pager.setPageTransformer(new ViewPager2.PageTransformer() {
             @Override
             public void transformPage(View page, float position) {
                 float abs = Math.min(1f, Math.abs(position));
-                page.setAlpha(1f - 0.36f * abs);
-                page.setScaleX(1f - 0.035f * abs);
-                page.setScaleY(1f - 0.035f * abs);
-                page.setTranslationX(page.getWidth() * -0.04f * position);
+                page.setAlpha(1f - 0.26f * abs);
+                page.setScaleX(1f - 0.018f * abs);
+                page.setScaleY(1f - 0.018f * abs);
+                page.setTranslationX(0f);
             }
         });
         pager.setCurrentItem(PAGE_START + tabIndex, false);
@@ -3966,37 +3972,27 @@ public class MainActivity extends Activity {
         if (pager != null && ev != null) {
             int action = ev.getActionMasked();
             if (action == MotionEvent.ACTION_DOWN) {
-                pagerGuardX = ev.getX();
-                pagerGuardY = ev.getY();
-                pagerGuardState = 0;
-            } else if (action == MotionEvent.ACTION_MOVE) {
-                float dx = Math.abs(ev.getX() - pagerGuardX);
-                float dy = Math.abs(ev.getY() - pagerGuardY);
-                float slop = android.view.ViewConfiguration.get(this).getScaledTouchSlop();
-                if (pagerGuardState == 0) {
-                    if (Math.max(dx, dy) > slop) {
-                        // 一律先锁：竖向、斜向、1:1 抖动乃至起步横向，都先留给列表滚动
-                        pagerGuardState = 1;
-                        android.view.ViewGroup target = pagerTouchTarget();
-                        if (target != null) {
-                            target.requestDisallowInterceptTouchEvent(true);
-                        }
-                        Diag.log(this, "pager swipe lock vertical dx=" + (int) dx + " dy=" + (int) dy
-                                + " slop=" + (int) slop);
-                    }
-                } else if (pagerGuardState == 1) {
-                    // 一开始按竖向锁了，但后续变成非常明确的横向：放行（横滑切页仍可用）
-                    if (dx > dy * 2.2f && dx > slop * 2.5f) {
-                        pagerGuardState = 2;
-                        android.view.ViewGroup target = pagerTouchTarget();
-                        if (target != null) {
-                            target.requestDisallowInterceptTouchEvent(false);
-                        }
-                        Diag.log(this, "pager swipe unlock horizontal dx=" + (int) dx + " dy=" + (int) dy);
+                swipeStartX = ev.getX();
+                swipeStartY = ev.getY();
+                swipeConsumed = false;
+            } else if (action == MotionEvent.ACTION_MOVE && !swipeConsumed && ev.getPointerCount() == 1) {
+                float dx = ev.getX() - swipeStartX;
+                float dy = ev.getY() - swipeStartY;
+                float ax = Math.abs(dx);
+                float ay = Math.abs(dy);
+                // 10.2.11：ViewPager2 默认手势已关；只有横向拖动≥64dp 且明显大于纵向(>1.9倍)才主动翻一页。
+                if (ax >= dp(64) && ax > ay * 1.9f) {
+                    int cur = pager.getCurrentItem();
+                    int index = ((cur % TAB_COUNT) + TAB_COUNT) % TAB_COUNT;
+                    int target = index + (dx < 0 ? 1 : -1);
+                    swipeConsumed = true;
+                    if (target >= 0 && target < TAB_COUNT) {
+                        Haptics.tap(this);
+                        pager.setCurrentItem(cur + (target - index), true);
                     }
                 }
             } else if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
-                pagerGuardState = 0;
+                swipeConsumed = false;
             }
         }
         return super.dispatchTouchEvent(ev);
@@ -7029,4 +7025,5 @@ private void resumeFromPrefs() {
     public void onBackPressed() {
         super.onBackPressed();
     }
+
 }
