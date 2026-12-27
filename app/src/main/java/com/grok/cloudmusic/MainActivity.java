@@ -528,14 +528,15 @@ public class MainActivity extends Activity {
         pager.setUserInputEnabled(true);
         pager.setOffscreenPageLimit(1);
         pager.setAdapter(new PagesAdapter());
-        // 切换页面（本地音乐 ↔ 我喜欢的）时给一点淡入淡出 + 轻微缩放，让翻页更有过渡感
+        // 切换页面时做淡入淡出 + 轻微缩放 + 4% 视差位移，手势跟手且点击切换有细腻过渡。
         pager.setPageTransformer(new ViewPager2.PageTransformer() {
             @Override
             public void transformPage(View page, float position) {
                 float abs = Math.min(1f, Math.abs(position));
-                page.setAlpha(1f - 0.28f * abs);
-                page.setScaleX(1f - 0.02f * abs);
-                page.setScaleY(1f - 0.02f * abs);
+                page.setAlpha(1f - 0.36f * abs);
+                page.setScaleX(1f - 0.035f * abs);
+                page.setScaleY(1f - 0.035f * abs);
+                page.setTranslationX(page.getWidth() * -0.04f * position);
             }
         });
         pager.setCurrentItem(PAGE_START + tabIndex, false);
@@ -978,6 +979,11 @@ public class MainActivity extends Activity {
     private void playNext(boolean locate) {
         Diag.log(this, "playNext mode=" + playMode() + " current=" + (pendingSong == null ? "null" : pendingSong.name)
                 + (locate ? " locate" : " no-locate"));
+        if (isOnlineSong(pendingSong)) {
+            if (!navigateOnline(1)) statusView.setText("没有下一首");
+            return;
+        }
+        restoreShownIfNeeded();
         if (shown.isEmpty()) {
             statusView.setText("没有下一首");
             return;
@@ -2078,18 +2084,10 @@ public class MainActivity extends Activity {
     /** 下载完成后或本地文件夹里的文件变化后，重绑可见行，让下载图标/对号立即更新。 */
     private void refreshDownloadStates() {
         syncPageRefs();
-        if (adapterLocal != null) {
-            adapterLocal.notifyDataSetChanged();
-        }
-        if (adapterFav != null) {
-            adapterFav.notifyDataSetChanged();
-        }
-        if (listLocal != null) {
-            listLocal.invalidateViews();
-        }
-        if (listFav != null) {
-            listFav.invalidateViews();
-        }
+        // 10.2.10：只更新屏幕上实际可见行的下载/缓存标记。以前回主页会 notifyDataSetChanged + invalidateViews
+        // 两个列表各两遍，强制重绑可见行、重新解码封面，导致从封面页返回卡一下；收藏/歌名/顺序都没有变化。
+        if (adapterLocal != null) adapterLocal.updateVisibleDownload(listLocal);
+        if (adapterFav != null) adapterFav.updateVisibleDownload(listFav);
     }
 
     private void scheduleDownloadBadgeRefresh() {
@@ -2872,6 +2870,12 @@ public class MainActivity extends Activity {
     private int groupTokensAllSize = -1;
     private boolean groupTokensOrganize;
     private boolean groupTokensMerge;
+    /** 10.2.8：同一曲库/开关/收藏版本下复用分组计划，避免每次刷新主线程重复跑300ms。 */
+    private GroupPlan cachedApplyPlan;
+    private int cachedApplySize = -1;
+    private long cachedApplyFavRevision = -1L;
+    private boolean cachedApplyOrganize;
+    private boolean cachedApplyMerge;
 
     /** 歌名（不含歌手）作为「同名」判断依据：白小白朱鸽 / 白小白&朱鸽、未知歌手 / 南征北战 视为同名。 */
     private final java.util.HashMap<String, String> titleKeyMemo = new java.util.HashMap<>();
@@ -3145,6 +3149,8 @@ public class MainActivity extends Activity {
     private void invalidateGroupTokens() {
         groupTokens.clear();
         groupTokensAllSize = -1;
+        cachedApplyPlan = null;
+        cachedApplySize = -1;
     }
 
     private void ensureGroupTokens() {
@@ -3268,7 +3274,20 @@ public class MainActivity extends Activity {
         organizeSnapshot = organize;
         mergeSnapshot = mergeSameName;
         favoriteRevision = Favorite.revision();
-        GroupPlan plan = buildGroupPlan(organize, mergeSameName);
+        GroupPlan plan;
+        if (cachedApplyPlan != null && cachedApplySize == all.size()
+                && cachedApplyFavRevision == favoriteRevision
+                && cachedApplyOrganize == organize && cachedApplyMerge == mergeSameName
+                && groupTokensAllSize == all.size()) {
+            plan = cachedApplyPlan;
+        } else {
+            plan = buildGroupPlan(organize, mergeSameName);
+            cachedApplyPlan = plan;
+            cachedApplySize = all.size();
+            cachedApplyFavRevision = favoriteRevision;
+            cachedApplyOrganize = organize;
+            cachedApplyMerge = mergeSameName;
+        }
         totalFavRaw = plan.favRawCount;
         favMergedCount = plan.fav.size();
         localMergedCount = plan.localOrder.size();
@@ -3724,6 +3743,11 @@ public class MainActivity extends Activity {
     }
 
     public void playPrevPublic() {
+        if (isOnlineSong(pendingSong)) {
+            if (!navigateOnline(-1)) statusView.setText("没有上一首");
+            return;
+        }
+        restoreShownIfNeeded();
         if (shown.isEmpty()) {
             return;
         }
@@ -3871,6 +3895,7 @@ public class MainActivity extends Activity {
             playRx = false;
         }
         main.removeCallbacks(barTick);
+        main.removeCallbacks(resumeSoftRefresh);
         super.onPause();
         if (scanning) {
             if (apiWeb != null) { apiWeb.resumeTimers(); }
@@ -4213,12 +4238,9 @@ public class MainActivity extends Activity {
             loadLibrary();
             applyFilter();
         }
-        // 从播放页回来时，缓存/下载状态可能变了（下载完成、刚缓存完），行左侧对号要跟着刷新
-        refreshDownloadStates();
-        updateLibraryStatus();
-        refreshOnlineLabels();
-        if (tabIndex == 2 && onlineAdapter != null) onlineAdapter.notifyDataSetChanged();
-        if (tabIndex == 3) refreshDeviceViews();
+        // 10.2.10：先让返回/滑下动画顺畅启动，再在 320ms 后刷新轻量状态；不再在 onResume 首帧前重绑在线/本地整页。
+        main.removeCallbacks(resumeSoftRefresh);
+        main.postDelayed(resumeSoftRefresh, 320L);
         if (rescanAfterResume) {
             rescanAfterResume = false;
             if (apiReady && !scanning) {
@@ -4232,6 +4254,21 @@ public class MainActivity extends Activity {
             FavoritesSync.scheduleSync(this);
         }
     }
+
+    /** 返回主页动画之后再做非紧急刷新；只更新可见下载标记/文字，不重载列表封面。 */
+    private final Runnable resumeSoftRefresh = new Runnable() {
+        @Override
+        public void run() {
+            if (isFinishing() || isDestroyed() || !resumed) return;
+            refreshDownloadStates();
+            updateLibraryStatus();
+            refreshOnlineLabels();
+            if (tabIndex == 3) {
+                // 本地页可能刚完成手动下载：需要把新下载加入列表，但不在动画期间做。
+                refreshDeviceViews();
+            }
+        }
+    };
 
     /**
      * 消费“从播放页/搜索返回要定位”的标记。onResume 里正常调用；扫描中 onResume 会提前 return，
@@ -4343,6 +4380,8 @@ private void resumeFromPrefs() {
         java.util.Comparator<Song> cmp = sortComparator(sortKeys, mode);
         if (cmp != null) {
             java.util.Collections.sort(all, cmp);
+            // 排序改变的是下标顺序，GroupPlan 存的是下标，必须失效后重建。
+            invalidateGroupTokens();
         }
         applyFilter();
         updateLibraryStatus();
@@ -6001,6 +6040,40 @@ private void resumeFromPrefs() {
         return "local:online:" + (t == null || t.key == null ? "" : t.key);
     }
 
+    /** 在线试听使用独立的 local:online: 歌曲，不应清空主页曲库的 shown 导航列表。 */
+    private boolean isOnlineSong(Song s) {
+        return s != null && s.id != null && s.id.startsWith("local:online:");
+    }
+
+    /**
+     * 10.2.8：修复在线试听一次后主页上一首/下一首全部失效。
+     * 旧代码在试听成功时执行 shown = new ArrayList<>()；PlayerActivity 和后台上/下一首都依赖它，
+     * 结果列表被清空后按钮只记日志不切歌。现在保留原标签列表，在线试听按在线结果列表切歌。
+     */
+    private void restoreShownIfNeeded() {
+        if (shown == null || shown.isEmpty()) {
+            shown = tabIndex == 1 ? shownFav : (tabIndex == 3 ? deviceSongs : shownLocal);
+        }
+    }
+
+    private boolean navigateOnline(int step) {
+        if (onlineTracks.isEmpty()) return false;
+        int idx = -1;
+        if (pendingSong != null && pendingSong.id != null) {
+            for (int i = 0; i < onlineTracks.size(); i++) {
+                if (pendingSong.id.equals(onlineTrackSongId(onlineTracks.get(i)))) {
+                    idx = i;
+                    break;
+                }
+            }
+        }
+        if (onlineTracks.size() <= 1 && idx >= 0) return false;
+        int next = idx < 0 ? 0 : ((idx + step) % onlineTracks.size() + onlineTracks.size()) % onlineTracks.size();
+        Diag.log(this, "online nav step=" + step + " from=" + idx + " to=" + next);
+        requestOnlinePlayback(onlineTracks.get(next));
+        return true;
+    }
+
     private Song onlineTrackSong(OnlineSearch.Track t) {
         Song s = new Song(onlineTrackSongId(t), "", 0L);
         String a = t.artist == null ? "" : t.artist.trim();
@@ -6043,7 +6116,6 @@ private void resumeFromPrefs() {
                             pausePrefetchForPreview();
                             Song previous = pendingSong;
                             pendingSong = s;
-                            shown = new ArrayList<Song>();
                             LyricLive.clear();
                             LyricLive.offset = 0;
                             LyricLive.ensureFromCache(MainActivity.this, s);
