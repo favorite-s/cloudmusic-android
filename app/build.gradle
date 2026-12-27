@@ -37,8 +37,8 @@ android {
         applicationId 'com.grok.cloudmusic'
         minSdk 24
         targetSdk 34
-        versionCode 1074
-        versionName '9.20.3'
+        versionCode 1075
+        versionName '9.20.4'
         // 原创作者署名（写入 BuildConfig / AndroidManifest meta-data / 设置页）
         buildConfigField "String", "APP_AUTHOR", "\"栖叶\""
         buildConfigField "String", "APP_COPYRIGHT", "\"© 2026 栖叶\""

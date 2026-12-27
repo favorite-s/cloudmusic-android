@@ -1,7 +1,7 @@
 # 云盘音乐 · Android 版
 
 > 作者：栖叶 · © 2026 栖叶  
-> 当前公开版本：**v9.20.3（versionCode 1074）**  
+> 当前公开版本：**v9.20.4（versionCode 1075）**  
 > 本软件由 **DSH 生成**，并经过自动化测试与人工调试；仍可能存在缺陷或错误，详见应用内首次启动的完整声明。
 
 一个面向 Android 的免费、开源、个人学习研究型云盘音乐工具。当前版本支持 **天翼云盘** 与 **中国移动云盘** 两个独立账号后端，可选择其一使用；本仓库只发布 Android 版，Windows 电脑版是独立项目 [cloudmusic-pc](https://github.com/favorite-s/cloudmusic-pc)。

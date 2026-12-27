@@ -111,7 +111,15 @@ public class LyricSearchActivity extends Activity {
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
         root.setBackground(ThemeKit.pageBackground(this));
-        root.setPadding(dp(16), dp(12), dp(16), dp(12));
+        root.setPadding(dp(16), dp(12), dp(16), dp(26));
+        root.setFitsSystemWindows(true);
+        // 9.20.4：使用/修改按钮区避开底部手势条与全面屏圆角。
+        root.setOnApplyWindowInsetsListener((v, insets) -> {
+            int bottom = 0;
+            try { bottom = insets.getSystemWindowInsetBottom(); } catch (Throwable ignored) { }
+            v.setPadding(dp(16), dp(12), dp(16), dp(26) + Math.max(0, bottom));
+            return insets;
+        });
 
         LinearLayout top = new LinearLayout(this);
         top.setGravity(Gravity.CENTER_VERTICAL);
@@ -191,7 +199,6 @@ public class LyricSearchActivity extends Activity {
         actions.addView(useButton, half);
         actions.addView(edit, new LinearLayout.LayoutParams(0, dp(44), 1f));
         root.addView(actions);
-        root.setPadding(dp(16), dp(12), dp(16), dp(18));
 
         setContentView(root);
         doSearch();

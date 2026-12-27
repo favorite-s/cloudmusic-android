@@ -850,6 +850,12 @@ public class MainActivity extends Activity {
         bar.addView(text, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
 
         ImageView prevButton = iconButton(R.drawable.ic_prev);
+        // 9.20.4：矢量图标固定白色，浅色模式必须染成深色并配更清晰的圆形底，否则上一曲/下一曲几乎看不见。
+        int sideIcon = ThemeKit.isDark(this) ? 0xFFFFFFFF : 0xFF252A33;
+        int sideNormal = ThemeKit.isDark(this) ? 0xFF2A2A2A : 0xFFD9DEE8;
+        int sidePressed = ThemeKit.isDark(this) ? 0xFF3E3E3E : 0xFFBFC7D6;
+        prevButton.setColorFilter(sideIcon);
+        prevButton.setBackground(Glass.circle(this, sideNormal));
         prevButton.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
@@ -865,15 +871,17 @@ public class MainActivity extends Activity {
             }
         });
         ImageView nextButton = iconButton(R.drawable.ic_next);
+        nextButton.setColorFilter(sideIcon);
+        nextButton.setBackground(Glass.circle(this, sideNormal));
         nextButton.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
                 playNext();
             }
         });
-        pressAnim(prevButton, 0xFF2A2A2A, 0xFF3E3E3E);
+        pressAnim(prevButton, sideNormal, sidePressed);
         pressAnim(playButton, ThemeKit.accent(this), ThemeKit.accent(this));
-        pressAnim(nextButton, 0xFF2A2A2A, 0xFF3E3E3E);
+        pressAnim(nextButton, sideNormal, sidePressed);
         LinearLayout.LayoutParams sideLp = new LinearLayout.LayoutParams(dp(36), dp(36));
         sideLp.leftMargin = dp(3);
         LinearLayout.LayoutParams playLp = new LinearLayout.LayoutParams(dp(48), dp(48));
