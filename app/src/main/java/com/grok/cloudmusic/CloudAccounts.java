@@ -95,10 +95,9 @@ public final class CloudAccounts {
             Deleted.clearAll(app);
         } catch (Throwable ignored) {
         }
-        try {
-            LyricSync.onLogout(app);
-        } catch (Throwable ignored) {
-        }
+        // 切换 provider 不清 AccountScope 的已保存 owner 指针（离线切回天翼仍能读回原账号曲库缓存）；
+        // 只清当前内存歌词轴。真正退出登录仍由设置页调用 LyricSync.onLogout。
+        try { LyricBus.pendingLyric = null; LyricLive.clear(); LyricLive.offset = 0; } catch (Throwable ignored) {}
         try {
             app.getSharedPreferences("playback", Context.MODE_PRIVATE).edit()
                     .putString("title", "").putInt("pos", 0).putLong("ts", 0L).apply();
@@ -145,6 +144,14 @@ public final class CloudAccounts {
         }
         setActive(app, TIANYI);
         if (afterSwitch != null) afterSwitch.run();
+    }
+
+    /** 移动授权失效或确认换成另一手机号：清掉共享工作态与旧 owner 指针，绝不把旧账号数据交给新账号。 */
+    public static void onMcloudAccountLostOrChanged(Context context) {
+        if (context == null) return;
+        Context app = context.getApplicationContext();
+        clearTianyiLocalState(app);
+        try { AccountScope.clearCurrent(app); } catch (Throwable ignored) {}
     }
 
     public static void openMcloudFresh(Context c) {

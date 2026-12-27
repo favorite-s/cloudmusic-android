@@ -34,6 +34,14 @@ import java.util.Map;
  * 迁移期只允许存在一套焦点逻辑，否则两套互相 pause/play 就是“播到一半自己停”。
  */
 public class ExoEngine {
+    private boolean rebuiltDuringPrepare;
+
+    /** 本次 prepare 是否因并行/普通数据源切换重建了底层播放器；Service据此重建MediaSession。 */
+    public boolean consumeRebuiltDuringPrepare() {
+        boolean v = rebuiltDuringPrepare;
+        rebuiltDuringPrepare = false;
+        return v;
+    }
 
     /** 设置项（ui 里）：新版播放引擎开关，默认关，双引擎灰度 */
     public static final String PREF_KEY = "exo";
@@ -197,13 +205,16 @@ public class ExoEngine {
             throw new IllegalArgumentException("empty url");
         }
         this.songId = songId == null ? "" : songId;
+        rebuiltDuringPrepare = false;
         if (parallelFactory != null) {
             parallelFactory.setSongId(this.songId);
         }
         boolean useParallel = wantsParallel(url);
         if (player != null && builtParallel != useParallel) {
+            try { player.removeListener(playerListener); } catch (Throwable ignored) { }
             try { player.release(); } catch (Throwable ignored) { }
             player = null;
+            rebuiltDuringPrepare = true;
         }
         Diag.log(context, "exo prepare " + briefUrl(url) + " autoplay=" + autoPlay
                 + " artwork=" + (artwork == null ? 0 : artwork.length)

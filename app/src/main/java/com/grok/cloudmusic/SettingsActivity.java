@@ -34,6 +34,7 @@ public class SettingsActivity extends Activity {
         void onScriptText(String text, String fileName);
     }
     private ScriptTextReceiver pendingScriptImport;
+    private AlertDialog onlineEditorDialog;
     /** 设置页的说明文字（由第一项“显示设置提示”开关控制；默认显示） */
     private final java.util.ArrayList<View> hintViews = new java.util.ArrayList<>();
     private boolean hintsShown = true;
@@ -426,6 +427,8 @@ root.addView(freeTag);
                 if (PlayerService.isCurrentLocal()) {
                     PlayerService.stopNow();
                 }
+                // 先让在途缓存任务失效并断开连接，再删目录，避免刚清空又被旧 worker 写回。
+                AudioCache.cancelAutomatic();
                 CacheClean.deleteChildren(cacheDir);
                 refresh();
             })));
@@ -436,10 +439,12 @@ root.addView(freeTag);
                 if (PlayerService.isCurrentLocal()) {
                     PlayerService.stopNow();
                 }
-                Downloads.cancelAll();
-                CacheClean.deleteChildren(downloadDir);
-                DeviceStore.clearDownloads(this);
-                refresh();
+                // 取消/等待旧worker在后台线程完成；主线程不阻塞，等真正退出后再删目录，避免旧worker写回。
+                Downloads.cancelAllAsync(() -> {
+                    CacheClean.deleteChildren(downloadDir);
+                    DeviceStore.clearDownloads(this);
+                    if (!isFinishing() && !isDestroyed()) refresh();
+                });
             })));
         }
         root.addView(glassButton("清空诊断日志（只删日志）", false, v -> confirm("只删除诊断日志？其它数据和缓存都不动。", () -> {
@@ -1119,6 +1124,7 @@ private void showCacheLimitDialog() {
                 .setPositiveButton("保存", null);
         if (!isNew) b.setNeutralButton("删除", null);
         final AlertDialog dlg = b.create();
+        onlineEditorDialog = dlg;
         dlg.setOnShowListener(x -> {
             dlg.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
                 String url = base.getText() == null ? "" : base.getText().toString().trim();
@@ -1303,9 +1309,34 @@ private void showCacheLimitDialog() {
                                 android.widget.Toast.LENGTH_LONG).show();
                         return;
                     }
-                    receiver.onScriptText(fText, fileName[0]);
-                    // 只记录字符数，不把脚本内容写进诊断日志。
-                    Diag.log(SettingsActivity.this, "lx script text file loaded chars=" + fText.length());
+                    // 10.2.13：若导入的是“音源名称 + 链接”目录，不再当 JS 脚本塞进文本框；自动解析成多个 LX 连接。
+                    java.util.ArrayList<OnlineSearch.Source> catalog = LxSourceCatalog.parse(fText);
+                    if (!catalog.isEmpty()) {
+                        java.util.ArrayList<OnlineSearch.Source> all = OnlineSearch.loadSources(SettingsActivity.this);
+                        int before = all.size();
+                        int added = LxSourceCatalog.mergeInto(all, catalog);
+                        if (added > 0) OnlineSearch.saveSources(SettingsActivity.this, all);
+                        if (onlineEditorDialog != null && onlineEditorDialog.isShowing()) onlineEditorDialog.dismiss();
+                        updateOnlineSummary();
+                        int on = 0;
+                        StringBuilder names = new StringBuilder();
+                        for (OnlineSearch.Source s : all) if (s.enabled) {
+                            on++;
+                            if (names.length() > 0) names.append("、");
+                            names.append(s.name);
+                        }
+                        android.widget.Toast.makeText(SettingsActivity.this,
+                                "识别为音源链接目录：新增 " + added + " 个（原有 " + before + " 个）；当前已启用 " + on
+                                        + " 个：" + names + "。其余已保存但默认停用，可在管理在线源里开启。",
+                                android.widget.Toast.LENGTH_LONG).show();
+                        showOnlineSourcesDialog();
+                        Diag.log(SettingsActivity.this, "lx source catalog imported entries=" + catalog.size()
+                                + " added=" + added + " enabled=" + on);
+                    } else {
+                        receiver.onScriptText(fText, fileName[0]);
+                        // 只记录字符数，不把脚本内容写进诊断日志。
+                        Diag.log(SettingsActivity.this, "lx script text file loaded chars=" + fText.length());
+                    }
                 });
             }, "lx-script-import").start();
             return;

@@ -35,6 +35,9 @@ public class AudioCache {
     private static final String PREF = "ui";
     private static final String KEY_LIMIT_MB = "cacheLimitMb";
     private static final AtomicBoolean busy = new AtomicBoolean(false);
+    /** 滚动缓存清空时递增；旧 worker 每轮读取/重试前检查，已取消任务不能把刚删文件写回来。 */
+    private static final java.util.concurrent.atomic.AtomicLong AUTO_EPOCH = new java.util.concurrent.atomic.AtomicLong();
+    private static volatile HttpURLConnection ACTIVE_AUTO_CONN;
     private static final List<String> pending = new ArrayList<>();
     private static final Object TRIM_LOCK = new Object();
 
@@ -207,6 +210,13 @@ public class AudioCache {
         enqueue(context, song, url, false, callback);
     }
 
+    /** 取消所有自动滚动缓存任务（手动下载走 Downloads 自己的取消）。 */
+    public static void cancelAutomatic() {
+        AUTO_EPOCH.incrementAndGet();
+        HttpURLConnection c = ACTIVE_AUTO_CONN;
+        if (c != null) try { c.disconnect(); } catch (Throwable ignored) {}
+    }
+
     // 9.19.42：手动下载统一只走 Downloads.start（files/download 单写者）。移除了旧的 AudioCache.saveDownload 入口，
     // 避免同一目标 .audio 被 Downloads 与 AudioCache 两套 worker 同时写；AudioCache 仅负责 files/audio 滚动缓存（busy 串行）。
 
@@ -237,6 +247,7 @@ public class AudioCache {
             pending.add(key);
         }
         Diag.log(app, (permanent ? "audio download " : "audio cache download ") + target.getName());
+        final long epoch = permanent ? -1L : AUTO_EPOCH.get();
         new Thread(new Runnable() {
             @Override
             public void run() {
@@ -244,10 +255,11 @@ public class AudioCache {
                     while (!busy.compareAndSet(false, true)) {
                         Thread.sleep(200);
                     }
+                    if (!permanent && epoch != AUTO_EPOCH.get()) return;
                     if (isLocalPath(url)) {
                         copyLocal(app, target, url, permanent);
                     } else {
-                    downloadNow(app, target, url, permanent, song.size);
+                    downloadNow(app, target, url, permanent, song.size, epoch);
                     }
                 } catch (Throwable ignored) {
                 } finally {
@@ -378,12 +390,13 @@ public class AudioCache {
     }
 
     private static void downloadNow(Context context, File target, String url, boolean permanent,
-                                    long expectedSize) {
+                                    long expectedSize, long epoch) {
         File part = new File(target.getParentFile(), target.getName() + ".part");
         boolean done = false;
         // 滚动缓存预加载遇到 CDN 中途断流（unexpected end of stream）时，靠 Range 续传；
         // 3 次容易在最后几 MB 放弃，给 6 次机会把下一首整首缓存补完。
         for (int attempt = 1; attempt <= 6 && !done; attempt++) {
+            if (!permanent && epoch != AUTO_EPOCH.get()) return;
             HttpURLConnection conn = null;
             InputStream in = null;
             FileOutputStream out = null;
@@ -398,6 +411,7 @@ public class AudioCache {
                     existing = 0;
                 }
                 conn = (HttpURLConnection) new URL(url).openConnection();
+                if (!permanent) ACTIVE_AUTO_CONN = conn;
                 conn.setConnectTimeout(10000);
                 conn.setReadTimeout(30000);
                 conn.setRequestProperty("User-Agent", PlayerService.DESKTOP_UA);
@@ -461,6 +475,9 @@ public class AudioCache {
                 byte[] buffer = new byte[64 * 1024];
                 int n;
                 while ((n = in.read(buffer)) > 0) {
+                    if (!permanent && epoch != AUTO_EPOCH.get()) {
+                        throw new java.io.InterruptedIOException("audio cache cancelled");
+                    }
                     out.write(buffer, 0, n);
                 }
                 out.flush();
@@ -506,6 +523,11 @@ public class AudioCache {
                     done = true;
                 }
             } catch (Throwable t) {
+                if (!permanent && epoch != AUTO_EPOCH.get()) {
+                    try { part.delete(); } catch (Throwable ignored) {}
+                    Diag.log(context, "audio cache cancelled " + target.getName());
+                    return;
+                }
                 Diag.log(context, "audio download retry " + attempt + " " + target.getName() + " " + t);
                 // 保留 .part，下次用 Range 续传
             } finally {
@@ -522,6 +544,7 @@ public class AudioCache {
                 } catch (Exception ignored) {
                 }
                 if (conn != null) {
+                    if (ACTIVE_AUTO_CONN == conn) ACTIVE_AUTO_CONN = null;
                     conn.disconnect();
                 }
             }

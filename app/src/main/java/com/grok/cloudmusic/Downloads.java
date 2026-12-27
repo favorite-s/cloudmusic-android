@@ -257,6 +257,45 @@ public final class Downloads {
         }
     }
 
+    /** 主线程清空下载队列：只发取消/断连，后台等待旧worker退出后再回调，避免逐个join冻结UI。 */
+    public static void cancelAllAsync(final Runnable afterMain) {
+        List<Job> all;
+        synchronized (JOBS_LOCK) {
+            if (JOBS.isEmpty()) {
+                if (afterMain != null) new android.os.Handler(android.os.Looper.getMainLooper()).post(afterMain);
+                return;
+            }
+            all = new ArrayList<Job>(JOBS.values());
+            JOBS.clear();
+        }
+        for (Job job : all) stopJob(job);
+        final List<Job> snapshot = all;
+        new Thread(() -> {
+            for (Job job : snapshot) awaitWorkerExit(job, 2500L);
+            if (afterMain != null) new android.os.Handler(android.os.Looper.getMainLooper()).post(afterMain);
+        }, "download-cancel-wait").start();
+    }
+
+    /** 单曲删除/清缓存：主线程只发取消，旧worker退出后再回主线程执行文件清理。 */
+    public static void cancelAsync(Song song, final Runnable afterMain) {
+        Job job = null;
+        if (song != null) {
+            synchronized (JOBS_LOCK) {
+                job = JOBS.remove(keyOf(song));
+            }
+            stopJob(job);
+        }
+        final Job fjob = job;
+        if (fjob == null) {
+            if (afterMain != null) new android.os.Handler(android.os.Looper.getMainLooper()).post(afterMain);
+            return;
+        }
+        new Thread(() -> {
+            awaitWorkerExit(fjob, 2500L);
+            if (afterMain != null) new android.os.Handler(android.os.Looper.getMainLooper()).post(afterMain);
+        }, "download-cancel-one").start();
+    }
+
     /** 取消/删除时等待旧 worker 真正退出（有上限，断连后通常毫秒级结束；当前线程自身不 join）。 */
     private static void awaitWorkerExit(Job job, long timeoutMs) {
         if (job == null) return;

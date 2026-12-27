@@ -32,6 +32,8 @@ import java.util.concurrent.Executors;
  */
 public class OnlineUploader {
     private static final long MIN_SONG_BYTES = 2L * 1024L * 1024L;
+    /** 单首最大1GB，防止第三方源异常响应/错误大文件写满临时目录；超限立即断开并删除临时文件。 */
+    private static final long MAX_SONG_BYTES = 1024L * 1024L * 1024L;
     private static final String UA = "Mozilla/5.0 (Linux; Android 17; Pixel 7) AppleWebKit/537.36 "
             + "(KHTML, like Gecko) Chrome/130.0.0.0 Mobile Safari/537.36";
 
@@ -322,6 +324,9 @@ public class OnlineUploader {
             if (ct != null && ct.toLowerCase(Locale.US).contains("text/html")) {
                 throw new IOException("下载地址返回的是网页，可能已失效");
             }
+            if (total > MAX_SONG_BYTES) {
+                throw new IOException("音频超过单首1GB上限，已拒绝下载");
+            }
             in = conn.getInputStream();
             out = new FileOutputStream(dest);
             byte[] buf = new byte[64 * 1024];
@@ -330,6 +335,9 @@ public class OnlineUploader {
             while ((n = in.read(buf)) > 0) {
                 out.write(buf, 0, n);
                 got += n;
+                if (got > MAX_SONG_BYTES) {
+                    throw new IOException("音频超过单首1GB上限，已中止并清理");
+                }
                 long now = System.currentTimeMillis();
                 if (now - lastNotify >= 400L) {
                     lastNotify = now;

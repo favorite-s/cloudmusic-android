@@ -137,7 +137,9 @@ public final class LyricSync {
                     if (f == null || !f.getName().endsWith(".off")) {
                         continue;
                     }
-                    String id = f.getName().substring(0, f.getName().length() - 4);
+                    String stored = f.getName().substring(0, f.getName().length() - 4);
+                    // 10.2.17：mc:<fileId> 在文件名里被脱敏成 mc_<数字>，同步 ID 必须还原真实 mc:<fileId>；兼容旧远端 mc_ 行。
+                    String id = normalizeOffsetSongId(stored);
                     if (id.length() == 0 || isDeviceSongId(context, id)) {
                         continue;
                     }
@@ -187,7 +189,7 @@ public final class LyricSync {
                     if (o == null) {
                         continue;
                     }
-                    String id = o.optString("id", "");
+                    String id = normalizeOffsetSongId(o.optString("id", ""));
                     if (id.length() == 0) {
                         continue;
                     }
@@ -201,6 +203,12 @@ public final class LyricSync {
         } catch (Throwable ignored) {
         }
         return out;
+    }
+
+    /** 仅修复移动云盘 ID 脱敏歧义；天翼数字 ID 不变。 */
+    static String normalizeOffsetSongId(String id) {
+        if (id != null && id.matches("mc_\\d+")) return "mc:" + id.substring(3);
+        return id;
     }
 
     /** 把云盘里比本机新的自定义歌词/偏移写回本机；本机较新或相等的保留（稍后会再上传）。 */

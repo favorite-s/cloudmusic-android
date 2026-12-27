@@ -553,6 +553,8 @@ public class McloudActivity extends Activity {
             showLibrary();
             return;
         }
+        final String oldPhone = McloudClient.phoneFromAuth(McloudClient.storedAuth(this));
+        final String newPhone = McloudClient.phoneFromAuth(auth);
         final int ag = ++authGeneration;
         validatingAuth = true;
         loginStatus.setText("已捕获登录授权，正在验证…");
@@ -569,6 +571,10 @@ public class McloudActivity extends Activity {
                 validatingAuth = false;
                 if (isFinishing() || isDestroyed()) return;
                 if (ferr == null) {
+                    if (oldPhone != null && oldPhone.length() > 0 && !oldPhone.equals(newPhone)) {
+                        // 换号：先把旧账号的收藏/墓碑/歌词工作态清干净，再保存新授权，阻止跨账号合并上传。
+                        CloudAccounts.onMcloudAccountLostOrChanged(this);
+                    }
                     McloudClient.storeAuth(this, auth);
                     scanGeneration++;
                     scanning = false;
@@ -704,6 +710,7 @@ public class McloudActivity extends Activity {
                 if (isFinishing() || isDestroyed()) return;
                 if (fExpired) {
                     McloudClient.clearAuth(this);
+                    CloudAccounts.onMcloudAccountLostOrChanged(this);
                     allItems.clear();
                     shownItems.clear();
                     adapter.notifyDataSetChanged();

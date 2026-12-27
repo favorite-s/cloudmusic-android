@@ -62,7 +62,8 @@ public final class LxRuntime {
     private static final int MAX_RESOLVE_SCRIPTS = 8;
     private static final long SCRIPT_INIT_TIMEOUT_MS = 25000L;
     private static final long SEARCH_TIMEOUT_MS = 28000L;
-    private static final long RESOLVE_TIMEOUT_MS = 22000L;
+    private static final long RESOLVE_TIMEOUT_MS = 8000L;
+    private static final long RESOLVE_PHASE_DEADLINE_MS = 18000L;
     private static final long MAX_SCRIPT_BYTES = 4L * 1024L * 1024L;
 
     private static final Object STATE_LOCK = new Object();
@@ -78,8 +79,13 @@ public final class LxRuntime {
             new ConcurrentHashMap<>();
     private static final ConcurrentHashMap<String, CompletableFuture<Loaded>> CACHE =
             new ConcurrentHashMap<>();
-    private static final ExecutorService LOAD_POOL = Executors.newFixedThreadPool(3);
+    private static final ExecutorService LOAD_POOL = Executors.newFixedThreadPool(6);
     private static final ExecutorService HTTP_POOL = Executors.newFixedThreadPool(4);
+    private static final ExecutorService SEARCH_POOL = Executors.newCachedThreadPool();
+    private static final Object ADAPTIVE_LOCK = new Object();
+    private static final String ADAPTIVE_PREF = "lx_adaptive";
+    private static final int MAX_SEARCH_SOURCES = 6;
+    private static final long SEARCH_PHASE_DEADLINE_MS = 9500L;
 
     /** 一个已启动的 LX 脚本。scriptKey 是 JS 侧 scripts Map 的键。 */
     static final class Loaded {
@@ -102,10 +108,26 @@ public final class LxRuntime {
 
     static void attach(WebView w) {
         if (w == null) return;
+        WebView staleFallback = null;
         synchronized (STATE_LOCK) {
+            if (web != null && web != w) {
+                // 页面/Activity 换代：旧脚本句柄、等待队列不能跨 WebView 复用。
+                CACHE.clear();
+                failPending(new IOException("LX 运行时已重建，请重试"));
+                if (fallbackWeb != null && fallbackWeb == web) staleFallback = fallbackWeb;
+                fallbackWeb = null;
+            }
             web = w;
             appContext = w.getContext() == null ? null : w.getContext().getApplicationContext();
             pageReady = false;
+        }
+        if (staleFallback != null) {
+            try {
+                staleFallback.removeJavascriptInterface("AndroidLx");
+                staleFallback.loadUrl("about:blank");
+                staleFallback.destroy();
+            } catch (Throwable ignored) {
+            }
         }
         try {
             WebSettings st = w.getSettings();
@@ -180,8 +202,21 @@ public final class LxRuntime {
             if (web == w) {
                 web = null;
                 pageReady = false;
+                CACHE.clear();
+                failPending(new IOException("LX 运行时已关闭，请重试"));
             }
         }
+    }
+
+    private static void failPending(IOException error) {
+        for (CompletableFuture<JSONObject> f : INIT_WAITERS.values()) {
+            try { f.completeExceptionally(error); } catch (Throwable ignored) {}
+        }
+        INIT_WAITERS.clear();
+        for (CompletableFuture<String> f : CALL_WAITERS.values()) {
+            try { f.completeExceptionally(error); } catch (Throwable ignored) {}
+        }
+        CALL_WAITERS.clear();
     }
 
     static void wake() {
@@ -898,7 +933,7 @@ public final class LxRuntime {
         return t;
     }
 
-    static OnlineSearch.SearchResult search(Context ctx, String keyword) {
+    private static OnlineSearch.SearchResult searchLegacy(Context ctx, String keyword) {
         OnlineSearch.SearchResult out = new OnlineSearch.SearchResult();
         ArrayList<OnlineSearch.Source> lxSources = enabledLx(ctx);
         if (lxSources.isEmpty()) return out;
@@ -1015,6 +1050,246 @@ public final class LxRuntime {
         return out;
     }
 
+    private static int coldPriority(String name) {
+        if (name == null) return 50;
+        if (name.contains("飞长道")) return 0;
+        if (name.contains("素音")) return 1;
+        if (name.contains("溯音")) return 2;
+        if (name.contains("鱼")) return 3;
+        if (name.contains("长青")) return 4;
+        return 20;
+    }
+
+    /** 自动优化：记录每个脚本最近搜索耗时/连续失败，优先快且健康的；连续失败的短暂熔断，不永久禁用用户音源。 */
+    private static void recordAdaptive(Context ctx, OnlineSearch.Source s, long ms, boolean ok) {
+        if (ctx == null || s == null || s.id == null) return;
+        synchronized (ADAPTIVE_LOCK) {
+            try {
+                android.content.SharedPreferences p = ctx.getApplicationContext()
+                        .getSharedPreferences(ADAPTIVE_PREF, Context.MODE_PRIVATE);
+                int fails = p.getInt("fail_" + s.id, 0);
+                if (ok) {
+                    long old = p.getLong("ms_" + s.id, 0L);
+                    long avg = old <= 0 ? ms : (old * 2L + ms) / 3L;
+                    p.edit().putLong("ms_" + s.id, Math.max(1L, avg)).putInt("fail_" + s.id, 0)
+                            .putLong("until_" + s.id, 0L).apply();
+                } else {
+                    fails++;
+                    long until = fails >= 2 ? System.currentTimeMillis() + 5L * 60L * 1000L : 0L;
+                    p.edit().putInt("fail_" + s.id, fails).putLong("until_" + s.id, until).apply();
+                }
+            } catch (Throwable ignored) {
+            }
+        }
+    }
+
+    private static ArrayList<OnlineSearch.Source> autoSelectSources(Context ctx, ArrayList<OnlineSearch.Source> enabled) {
+        final long now = System.currentTimeMillis();
+        final android.content.SharedPreferences p = ctx == null ? null :
+                ctx.getApplicationContext().getSharedPreferences(ADAPTIVE_PREF, Context.MODE_PRIVATE);
+        final ArrayList<OnlineSearch.Source> all = new ArrayList<>(enabled);
+        final HashMap<String, Integer> order = new HashMap<>();
+        for (int i = 0; i < all.size(); i++) order.put(all.get(i).id, i);
+        java.util.Collections.sort(all, (a, b) -> {
+            boolean ab = p != null && p.getInt("fail_" + a.id, 0) >= 2 && p.getLong("until_" + a.id, 0L) > now;
+            boolean bb = p != null && p.getInt("fail_" + b.id, 0) >= 2 && p.getLong("until_" + b.id, 0L) > now;
+            if (ab != bb) return ab ? 1 : -1;
+            long am = p == null ? 0L : p.getLong("ms_" + a.id, 0L);
+            long bm = p == null ? 0L : p.getLong("ms_" + b.id, 0L);
+            if ((am > 0) != (bm > 0)) return am > 0 ? -1 : 1;
+            if (am > 0 && am != bm) return am < bm ? -1 : 1;
+            int ac = coldPriority(a.name), bc = coldPriority(b.name);
+            if (ac != bc) return ac < bc ? -1 : 1;
+            return Integer.compare(order.get(a.id), order.get(b.id));
+        });
+        if (all.size() > MAX_SEARCH_SOURCES) all.subList(MAX_SEARCH_SOURCES, all.size()).clear();
+        if (ctx != null) {
+            StringBuilder sb = new StringBuilder();
+            for (OnlineSearch.Source s : all) { if (sb.length() > 0) sb.append(','); sb.append(s.title()); }
+            Diag.log(ctx, "lx adaptive search sources=" + sb + " enabled=" + enabled.size());
+        }
+        return all;
+    }
+
+    private static final class ProviderOutcome {
+        String platform = "";
+        ArrayList<OnlineSearch.Track> tracks = new ArrayList<>();
+        String error = "";
+        boolean responsive = false;
+        long ms;
+    }
+
+    private static ProviderOutcome searchProvider(Context ctx, String kw, OnlineSearch.Source src,
+                                                   Loaded loaded, String platform) {
+        ProviderOutcome r = new ProviderOutcome();
+        r.platform = platform;
+        long t0 = System.currentTimeMillis();
+        try {
+            JSONObject info = loaded.sources.optJSONObject(platform);
+            JSONObject in = new JSONObject();
+            in.put("keyword", kw);
+            in.put("page", 1);
+            in.put("limit", MAX_SEARCH_RESULTS);
+            Object raw = callScript(loaded, "search", platform, in, 9000L);
+            ArrayList<Object> list = new ArrayList<>();
+            if (raw instanceof JSONArray) {
+                JSONArray a = (JSONArray) raw;
+                for (int i = 0; i < a.length(); i++) list.add(a.opt(i));
+            } else if (raw instanceof JSONObject) {
+                JSONObject o = (JSONObject) raw;
+                JSONArray a = o.optJSONArray("list");
+                if (a == null) a = o.optJSONArray("data");
+                if (a == null) a = o.optJSONArray("songs");
+                if (a != null) for (int i = 0; i < a.length(); i++) list.add(a.opt(i));
+                else list.add(o);
+            } else if (raw instanceof String) {
+                try {
+                    Object v = new JSONTokener((String) raw).nextValue();
+                    if (v instanceof JSONArray) {
+                        JSONArray a = (JSONArray) v;
+                        for (int i = 0; i < a.length(); i++) list.add(a.opt(i));
+                    }
+                } catch (Throwable ignored) {}
+            }
+            int count = 0;
+            HashSet<String> sigs = new HashSet<>();
+            for (Object item : list) {
+                if (!(item instanceof JSONObject)) continue;
+                OnlineSearch.Track t = normalizeSearchItem((JSONObject) item, platform, src, loaded);
+                if (t == null || !sigs.add((t.lxPlatform + "|" + t.name + "|" + t.artist + "|" + t.album).toLowerCase(Locale.ROOT))) continue;
+                r.tracks.add(t);
+                if (++count >= MAX_SEARCH_RESULTS) break;
+            }
+            r.responsive = true;
+            if (ctx != null) Diag.log(ctx, "lx search platform=" + platform + " tracks=" + count + " source=" + src.title());
+        } catch (Throwable t) {
+            String err = safeError(t);
+            boolean noResult = err.contains("未找到") || err.contains("没找到") || err.contains("无结果")
+                    || err.contains("暂无") || err.toLowerCase(Locale.ROOT).contains("not found");
+            r.responsive = noResult;
+            if (!noResult) r.error = err;
+        }
+        r.ms = System.currentTimeMillis() - t0;
+        return r;
+    }
+
+    /** 并发查询最多6个自动挑选的LX脚本；单项9秒，总阶段9.5秒，快速源先返回，不让单个慢源拖住整页。 */
+    static OnlineSearch.SearchResult search(Context ctx, String keyword) {
+        OnlineSearch.SearchResult out = new OnlineSearch.SearchResult();
+        ArrayList<OnlineSearch.Source> enabled = autoSelectSources(ctx, enabledLx(ctx));
+        if (enabled.isEmpty()) return out;
+        String kw = keyword == null ? "" : keyword.trim();
+        ArrayList<OnlineSearch.Source> chosen = autoSelectSources(ctx, enabled);
+        Batch batch = loadEnabled(ctx, chosen);
+        out.errors.addAll(batch.errors);
+        final class Provider {
+            Loaded loaded; OnlineSearch.Source source; String platform;
+        }
+        ArrayList<Provider> providers = new ArrayList<>();
+        HashMap<String, Loaded> loadedBySource = new HashMap<>();
+        for (Loaded l : batch.loaded) loadedBySource.put(l.sourceId, l);
+        for (OnlineSearch.Source src : batch.sources) {
+            Loaded l = loadedBySource.get(src.id);
+            if (l == null) continue;
+            java.util.Iterator<String> it = l.sources.keys();
+            while (it.hasNext()) {
+                String platform = it.next();
+                JSONObject info = l.sources.optJSONObject(platform);
+                if (info != null && hasAction(info, "search")) {
+                    Provider p = new Provider(); p.loaded = l; p.source = src; p.platform = platform; providers.add(p);
+                }
+            }
+        }
+        if (providers.isEmpty()) {
+            out.errors.add("当前启用的 LX 音源暂不支持搜索；请启用支持搜索的脚本，或使用内置搜索接口。");
+            return out;
+        }
+        ArrayList<Future<ProviderOutcome>> fs = new ArrayList<>();
+        final long startedAt = System.currentTimeMillis();
+        for (Provider p : providers) {
+            fs.add(SEARCH_POOL.submit(() -> searchProvider(ctx, kw, p.source, p.loaded, p.platform)));
+        }
+        long deadline = startedAt + SEARCH_PHASE_DEADLINE_MS;
+        boolean[] seen = new boolean[providers.size()];
+        int seenCount = 0;
+        while (seenCount < fs.size()) {
+            for (int i = 0; i < fs.size(); i++) {
+                Future<ProviderOutcome> f = fs.get(i);
+                if (!seen[i] && f.isDone()) { seen[i] = true; seenCount++; }
+            }
+            if (seenCount >= fs.size()) break;
+            long now = System.currentTimeMillis();
+            if (now >= deadline) break;
+            try { Thread.sleep(40L); } catch (InterruptedException ie) { Thread.currentThread().interrupt(); break; }
+        }
+        // 按provider原始顺序取已完成结果；超时取消并记录自动熔断。
+        HashMap<String, ProviderOutcome> done = new HashMap<>();
+        int pending = 0;
+        for (int i = 0; i < fs.size(); i++) {
+            Future<ProviderOutcome> f = fs.get(i);
+            if (f.isDone()) {
+                try { ProviderOutcome o = f.get(); done.put(providers.get(i).source.id + "|" + providers.get(i).platform + "|" + i, o); }
+                catch (Throwable t) {
+                    ProviderOutcome bad = new ProviderOutcome(); bad.platform = providers.get(i).platform;
+                    bad.error = safeError(t.getCause() == null ? t : t.getCause()); done.put(providers.get(i).source.id + "|" + providers.get(i).platform + "|" + i, bad);
+                }
+            } else { f.cancel(true); pending++; }
+        }
+        ArrayList<OnlineSearch.Track> tracks = new ArrayList<>();
+        HashSet<String> keys = new HashSet<>(), signatures = new HashSet<>();
+        HashMap<String, ArrayList<String>> failedByPlatform = new HashMap<>();
+        HashSet<String> succeeded = new HashSet<>();
+        HashMap<String, Boolean> sourceResponsive = new HashMap<>();
+        HashMap<String, Long> sourceSlowestMs = new HashMap<>();
+        for (int i = 0; i < providers.size(); i++) {
+            Provider p = providers.get(i);
+            ProviderOutcome o = done.get(p.source.id + "|" + p.platform + "|" + i);
+            if (o == null) {
+                o = new ProviderOutcome(); o.platform = p.platform; o.error = "超时已跳过";
+                o.ms = SEARCH_PHASE_DEADLINE_MS;
+            } else {
+                Boolean prev = sourceResponsive.get(p.source.id);
+                sourceResponsive.put(p.source.id, (prev != null && prev) || o.responsive);
+                Long oldMs = sourceSlowestMs.get(p.source.id);
+                if (oldMs == null || o.ms > oldMs) sourceSlowestMs.put(p.source.id, o.ms);
+            }
+            if (o != null && o.responsive) {
+                Boolean prev = sourceResponsive.get(p.source.id);
+                sourceResponsive.put(p.source.id, true);
+                Long oldMs = sourceSlowestMs.get(p.source.id);
+                if (oldMs == null || o.ms > oldMs) sourceSlowestMs.put(p.source.id, o.ms);
+            }
+            if (!o.error.isEmpty()) {
+                ArrayList<String> arr = failedByPlatform.get(p.platform);
+                if (arr == null) { arr = new ArrayList<>(); failedByPlatform.put(p.platform, arr); }
+                arr.add(p.source.title() + " · " + platformName(p.platform) + "：" + o.error);
+                continue;
+            }
+            if (!o.tracks.isEmpty()) succeeded.add(p.platform);
+            for (OnlineSearch.Track t : o.tracks) {
+                if (!keys.add(t.key)) continue;
+                String sig = (t.lxPlatform + "|" + t.name + "|" + t.artist + "|" + t.album).toLowerCase(Locale.ROOT);
+                if (!signatures.add(sig)) continue;
+                tracks.add(t);
+                if (tracks.size() >= 80) break;
+            }
+        }
+        HashSet<String> recorded = new HashSet<>();
+        for (Provider p : providers) {
+            if (!recorded.add(p.source.id)) continue;
+            long ms = sourceSlowestMs.containsKey(p.source.id) ? sourceSlowestMs.get(p.source.id) : SEARCH_PHASE_DEADLINE_MS;
+            recordAdaptive(ctx, p.source, ms, Boolean.TRUE.equals(sourceResponsive.get(p.source.id)));
+        }
+        for (Map.Entry<String, ArrayList<String>> e : failedByPlatform.entrySet()) {
+            if (!succeeded.contains(e.getKey())) out.errors.addAll(e.getValue());
+        }
+        if (ctx != null) Diag.log(ctx, "lx adaptive search done providers=" + providers.size()
+                + " done=" + done.size() + " pending=" + pending + " ms=" + (System.currentTimeMillis() - startedAt)
+                + " tracks=" + tracks.size());
+        out.tracks.addAll(tracks);
+        return out;
+    }
+
     static String testAll(Context ctx) {
         ArrayList<OnlineSearch.Source> lxSources = enabledLx(ctx);
         if (lxSources.isEmpty()) return "";
@@ -1075,19 +1350,24 @@ public final class LxRuntime {
         ArrayList<String> failures = new ArrayList<>();
         int tried = 0;
         for (OnlineSearch.Source s : ordered) {
-            if (tried >= MAX_RESOLVE_SCRIPTS) break;
+            long remainMs = RESOLVE_PHASE_DEADLINE_MS - (System.currentTimeMillis() - startedAt);
+            if (tried >= MAX_RESOLVE_SCRIPTS || remainMs < 1200L) break;
             Loaded loaded;
             try {
                 loaded = loadSource(ctx, s);
             } catch (Throwable t) {
                 failures.add(s.title() + "：" + safeError(t));
+                recordAdaptive(ctx, s, System.currentTimeMillis() - startedAt, false);
                 continue;
             }
             JSONObject info = loaded.sources.optJSONObject(platform);
             if (info == null || !hasAction(info, "musicUrl")) continue;
             tried++;
+            boolean scriptWorked = false;
             ArrayList<String> qualities = normalizeQualityList(info, qualityMode);
             for (int qi = 0; qi < Math.min(3, qualities.size()); qi++) {
+                remainMs = RESOLVE_PHASE_DEADLINE_MS - (System.currentTimeMillis() - startedAt);
+                if (remainMs < 1000L) break;
                 String q = qualities.get(qi);
                 try {
                     JSONObject in = new JSONObject();
@@ -1096,11 +1376,12 @@ public final class LxRuntime {
                     try { mi = new JSONObject(track.lxMusicInfo == null ? "{}" : track.lxMusicInfo); }
                     catch (Throwable ignored) { mi = new JSONObject(); }
                     in.put("musicInfo", mi);
-                    Object raw = callScript(loaded, "musicUrl", platform, in, RESOLVE_TIMEOUT_MS);
+                    Object raw = callScript(loaded, "musicUrl", platform, in, Math.min(RESOLVE_TIMEOUT_MS, remainMs));
                     Object uv = extractUrlValue(raw);
                     String url = uv == null ? "" : String.valueOf(uv);
                     if (!url.matches("(?i)^https?://.*")) throw new IOException("返回的不是 http(s) 播放地址");
-                    LxHttp.Resp probe = LxHttp.probe(ctx, url, 12000);
+                    LxHttp.Resp probe = LxHttp.probe(ctx, url, (int) Math.max(1500L, Math.min(8000L,
+                            RESOLVE_PHASE_DEADLINE_MS - (System.currentTimeMillis() - startedAt))));
                     if (probe.error != null && probe.error.length() > 0) {
                         throw new IOException("试听地址探测失败：" + safeError(probe.error));
                     }
@@ -1121,11 +1402,14 @@ public final class LxRuntime {
                                 + " q=" + q + " format=" + format + " ct="
                                 + (ct == null ? "" : ct) + " ms=" + (System.currentTimeMillis() - startedAt));
                     }
+                    scriptWorked = true;
+                    recordAdaptive(ctx, s, System.currentTimeMillis() - startedAt, true);
                     return res;
                 } catch (Throwable t) {
                     failures.add(s.title() + "(" + q + ")：" + safeError(t));
                 }
             }
+            if (!scriptWorked) recordAdaptive(ctx, s, System.currentTimeMillis() - startedAt, false);
         }
         if (failures.isEmpty()) {
             throw new IOException("没有已启用的 LX 音源支持 " + platformName(platform) + " 取链");

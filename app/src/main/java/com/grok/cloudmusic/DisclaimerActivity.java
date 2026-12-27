@@ -148,9 +148,9 @@ public class DisclaimerActivity extends Activity {
         View child = scroll.getChildAt(0);
         int viewport = scroll.getHeight();
         if (viewport <= 0 || child.getHeight() <= 0) return;
-        // 必须实际滚动到底部附近；正文高度不足一屏时仍要求先触发一次滚动布局，避免未读就亮按钮。
+        // 可滚动时必须滚到底；平板/横屏全文一屏可见（无滚动空间）时布局完成后即可同意，避免永久禁用。
         boolean bottom = scroll.getScrollY() + viewport >= child.getHeight() - dp(24);
-        if (bottom && child.getHeight() > viewport - dp(4)) {
+        if (bottom) {
             if (!reachedBottom) {
                 reachedBottom = true;
                 agree.setEnabled(true);

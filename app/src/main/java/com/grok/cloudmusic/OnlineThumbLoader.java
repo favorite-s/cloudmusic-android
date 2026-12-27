@@ -35,7 +35,10 @@ public class OnlineThumbLoader {
     // 多开几个线程（URL 已就绪，不再占 GD API 限额）让可见行尽快出图。
     private static final ExecutorService POOL = Executors.newFixedThreadPool(8);
     private static final Set<String> IN_FLIGHT = Collections.synchronizedSet(new HashSet<String>());
-    private static final Set<String> FAILED = Collections.synchronizedSet(new HashSet<String>());
+    /** 临时网络失败只冷却60秒，恢复网络/重新搜索后可重试，不再本进程永久黑名单。 */
+    private static final java.util.concurrent.ConcurrentHashMap<String, Long> FAILED_AT =
+            new java.util.concurrent.ConcurrentHashMap<String, Long>();
+    private static final long FAIL_TTL_MS = 60_000L;
     private static final Handler MAIN = new Handler(Looper.getMainLooper());
     private static final String UA = "Mozilla/5.0 (Linux; Android 17; Pixel 7) AppleWebKit/537.36 "
             + "(KHTML, like Gecko) Chrome/130.0.0.0 Mobile Safari/537.36";
@@ -53,7 +56,12 @@ public class OnlineThumbLoader {
     public static void request(final Context ctx, final OnlineSearch.Track t) {
         if (ctx == null || t == null) return;
         final String key = keyOf(t);
-        if (key.length() == 0 || MEM.get(key) != null || FAILED.contains(key)) return;
+        if (key.length() == 0 || MEM.get(key) != null) return;
+        Long failedAt = FAILED_AT.get(key);
+        if (failedAt != null) {
+            if (System.currentTimeMillis() - failedAt < FAIL_TTL_MS) return;
+            FAILED_AT.remove(key, failedAt);
+        }
         if (!IN_FLIGHT.add(key)) return;
         final Context app = ctx.getApplicationContext();
         Diag.log(app, "online cover req src=" + t.sourceKind + " pic="
@@ -85,7 +93,7 @@ public class OnlineThumbLoader {
                         }
                     });
                 } else {
-                    FAILED.add(key);
+                    FAILED_AT.put(key, System.currentTimeMillis());
                 }
                 IN_FLIGHT.remove(key);
             }

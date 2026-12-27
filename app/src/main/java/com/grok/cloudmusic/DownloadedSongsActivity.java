@@ -224,24 +224,24 @@ public class DownloadedSongsActivity extends Activity {
                 && PlayerService.isCurrentLocal()) {
             PlayerService.stopNow();
         }
-        try {
-            Downloads.cancel(song);
-        } catch (Throwable ignored) {
-        }
-        boolean ok = false;
-        File f = AudioCache.downloadFile(this, song);
-        if (f != null && f.exists()) {
-            ok = f.delete();
-        }
-        File part = AudioCache.downloadPartFile(this, song);
-        if (part != null && part.exists()) {
-            part.delete();
-        }
-        DeviceStore.removeDownload(this, song == null ? null : song.id);
-        Diag.log(this, "download list delete " + (song == null ? "null" : song.name) + " ok=" + ok);
-        Toast.makeText(this, ok ? "已删除下载：" + titleOf(song) : "删除失败，请重试",
-                Toast.LENGTH_SHORT).show();
-        render();
+        Toast.makeText(this, "正在取消并删除下载…", Toast.LENGTH_SHORT).show();
+        Downloads.cancelAsync(song, () -> {
+            boolean ok = false;
+            File f = AudioCache.downloadFile(this, song);
+            if (f != null && f.exists()) {
+                ok = f.delete();
+            }
+            File part = AudioCache.downloadPartFile(this, song);
+            if (part != null && part.exists()) {
+                part.delete();
+            }
+            DeviceStore.removeDownload(getApplicationContext(), song == null ? null : song.id);
+            if (isFinishing() || isDestroyed()) return;
+            Diag.log(this, "download list delete " + (song == null ? "null" : song.name) + " ok=" + ok);
+            Toast.makeText(this, ok ? "已删除下载：" + titleOf(song) : "删除失败，请重试",
+                    Toast.LENGTH_SHORT).show();
+            render();
+        });
     }
 
     @Override

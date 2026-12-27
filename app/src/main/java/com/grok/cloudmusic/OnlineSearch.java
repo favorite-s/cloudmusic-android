@@ -1157,6 +1157,36 @@ public class OnlineSearch {
         if (t == null) {
             throw new IOException("没有歌曲");
         }
+        if (!"lx".equals(t.sourceKind)) return resolveOne(ctx, t);
+        try {
+            return resolveOne(ctx, t);
+        } catch (Throwable first) {
+            Diag.log(ctx, "lx direct resolve failed -> automatic fallback: " + shortMessage(first));
+            String kw = ((t.name == null ? "" : t.name) + " " + (t.artist == null ? "" : t.artist)).trim();
+            if (kw.length() == 0) throw new IOException("当前音源无法播放：" + shortMessage(first));
+            SearchResult alt = searchAll(ctx, kw);
+            int tried = 0;
+            long started = System.currentTimeMillis();
+            for (Track c : alt.tracks) {
+                if (c == null || c.key == null || c.key.equals(t.key)) continue;
+                if (tried >= 3 || System.currentTimeMillis() - started > 30000L) break;
+                // 同一脚本对同一歌曲的取链通常同样失败，优先换脚本/平台；非LX结果直接尝试。
+                if ("lx".equals(c.sourceKind) && t.lxSearchSourceId != null && t.lxSearchSourceId.equals(c.lxSearchSourceId)
+                        && t.lxPlatform != null && t.lxPlatform.equals(c.lxPlatform)) continue;
+                tried++;
+                try {
+                    Resolved ok = resolveOne(ctx, c);
+                    Diag.log(ctx, "auto fallback played source=" + ok.qualityLabel + " track=" + c.name);
+                    return ok;
+                } catch (Throwable ignoredAlternative) {
+                    Diag.log(ctx, "auto fallback candidate failed " + shortMessage(ignoredAlternative));
+                }
+            }
+            throw new IOException("当前音源无法播放：" + shortMessage(first) + "（已自动尝试其它结果）");
+        }
+    }
+
+    private static Resolved resolveOne(Context ctx, Track t) throws Exception {
         if ("flac".equals(t.sourceKind)) {
             return resolveFlac(t, qualityMode(ctx), true);
         }

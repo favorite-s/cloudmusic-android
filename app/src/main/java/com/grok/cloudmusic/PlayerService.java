@@ -42,6 +42,108 @@ public class PlayerService extends Service {
     public static boolean alive() {
         return instance != null;
     }
+
+    /** 主页取链明确失败且无可跳下一首时，让Service结束“正在重连”状态并释放过渡WakeLock。 */
+    public static void abortReconnect(String message) {
+        PlayerService s = instance;
+        if (s != null) s.abortReconnectInternal(message);
+    }
+
+    /** 后台导航请求代次：新的起播/取消会让旧的异步解析失效。 */
+    private int backgroundNavSeq;
+
+    private void abortReconnectInternal(String message) {
+        releaseTransitionWakeLock();
+        prepared = false;
+        wantsPlay = false;
+        lastPlaying = false;
+        resumeSeekMs = 0;
+        resumeTitle = "";
+        Diag.log(this, "abort reconnect: " + message);
+        showNotification(message == null ? "播放失败，请重试" : message);
+        publishState(false);
+    }
+
+    /**
+     * Activity 不在时由服务独立导航：读取主页最近一次显示的播放队列（内部prefs），优先本地缓存文件，
+     * 否则后台线程走原生 CloudResolver 取链，再沿用正常 startPlayback/通知/媒体会话。
+     * 在线上传/试听的临时 local:online 暂不跨进程解析；随机模式随机挑其它项，顺序/单曲用队列顺序。
+     */
+    private void playAdjacentFromService(final boolean next) {
+        final int seq = ++backgroundNavSeq;
+        final String fromId = currentSongId == null ? "" : currentSongId;
+        acquireTransitionWakeLock();
+        new Thread(() -> {
+            com.grok.cloudmusic.Song chosen = null;
+            String chosenUrl = null;
+            String lastError = "";
+            try {
+                android.content.SharedPreferences sp = getSharedPreferences("playback_queue", MODE_PRIVATE);
+                org.json.JSONArray arr = new org.json.JSONArray(sp.getString("queue", "[]"));
+                int len = arr.length();
+                int idx = -1;
+                for (int i = 0; i < len; i++) {
+                    org.json.JSONObject o = arr.optJSONObject(i);
+                    if (o != null && fromId.equals(o.optString("id", ""))) { idx = i; break; }
+                }
+                int mode = getSharedPreferences("playback", MODE_PRIVATE).getInt("mode", 0);
+                int probes = Math.min(Math.max(0, len - 1), 16);
+                java.util.Random rnd = new java.util.Random();
+                for (int i = 1; i <= probes; i++) {
+                    int cand;
+                    if (mode == 1 && len > 1) {
+                        cand = (Math.max(0, idx) + 1 + rnd.nextInt(len - 1)) % len;
+                    } else if (idx < 0) {
+                        cand = next ? i - 1 : len - i;
+                    } else {
+                        cand = ((idx + (next ? i : -i)) % len + len) % len;
+                    }
+                    org.json.JSONObject o = arr.optJSONObject(cand);
+                    if (o == null) continue;
+                    String id = o.optString("id", "");
+                    String name = o.optString("name", "");
+                    if (id.length() == 0 || name.length() == 0 || id.equals(fromId)) continue;
+                    Song s = new Song(id, name, o.optLong("size", 0L));
+                    File local = AudioCache.localFile(getApplicationContext(), s);
+                    if (local != null && local.exists() && local.length() > 0) {
+                        chosen = s;
+                        chosenUrl = local.getAbsolutePath();
+                        break;
+                    }
+                    if (id.startsWith("local:online:")) continue;
+                    try {
+                        String u = CloudResolver.resolve(getApplicationContext(), id);
+                        if (u != null && u.length() > 0) {
+                            chosen = s;
+                            chosenUrl = u;
+                            break;
+                        }
+                    } catch (Throwable t) {
+                        lastError = t.getClass().getSimpleName();
+                    }
+                }
+            } catch (Throwable t) {
+                lastError = t.getClass().getSimpleName();
+            }
+            final Song fs = chosen;
+            final String fu = chosenUrl;
+            final String fe = lastError;
+            saveHandler.post(() -> {
+                if (seq != backgroundNavSeq) return;
+                if (fs == null || fu == null || fu.length() == 0) {
+                    releaseTransitionWakeLock();
+                    abortReconnectInternal("后台没有可播放的下一首");
+                    return;
+                }
+                Diag.log(PlayerService.this, "background nav " + (next ? "next" : "prev")
+                        + " -> " + fs.name + (fe.length() > 0 ? " skippedErr=" + fe : ""));
+                currentSongId = fs.id;
+                title = fs.name;
+                userPaused = false;
+                startPlayback(fu, fs.name);
+            });
+        }, "service-nav").start();
+    }
     private boolean userPaused;
     private boolean wantsPlay;
     private boolean focusLost;
@@ -226,6 +328,14 @@ public class PlayerService extends Service {
                 return;
             }
             try {
+                // 10.2.17：恢复后已稳定播放超过10秒，重置本轮重试/连续失败预算；以后偶发瞬断仍有完整恢复机会。
+                if (enginePlaying() && lastCompletionRetryMs > 0
+                        && System.currentTimeMillis() - lastCompletionRetryMs > 10000L) {
+                    Diag.log(PlayerService.this, "playback stable -> reset retry budget");
+                    completionRetry = 0;
+                    consecutiveFailures = 0;
+                    lastCompletionRetryMs = 0L;
+                }
                 updateLegacyMediaSession();
                 String display = notificationTitle();
                 if (!display.equals(lastNotificationTitle)) {
@@ -335,6 +445,8 @@ public class PlayerService extends Service {
             MainActivity next = MainActivity.current;
             if (next != null) {
                 next.playNextPublic();
+            } else {
+                playAdjacentFromService(true);
             }
             return START_NOT_STICKY;
         }
@@ -343,6 +455,8 @@ public class PlayerService extends Service {
             MainActivity prev = MainActivity.current;
             if (prev != null) {
                 prev.playPrevPublic();
+            } else {
+                playAdjacentFromService(false);
             }
             return START_NOT_STICKY;
         }
@@ -369,6 +483,7 @@ public class PlayerService extends Service {
     }
 
     private void startPlayback(String url, String songTitle) {
+        backgroundNavSeq++;
         Diag.log(this, "startPlayback engine=" + (ExoEngine.enabled(this) ? "exo" : "mp")
                 + " title=" + songTitle
                 + " url=" + (url == null ? "null" : url.substring(0, Math.min(50, url.length()))));
@@ -737,6 +852,8 @@ public class PlayerService extends Service {
             lastDuration = 0;
             // 9.19.20：断流重试/刷新直链保留暂停意图；暂停中不能因为缓冲完成就自己出声。
             exo.prepare(url, !userPaused, cardTitle(), cardArtist(), cardArtwork(), currentSongId);
+            // 并行/普通源切换会重建底层ExoPlayer；旧MediaSession仍绑已释放实例，必须先释放再重建。
+            if (exo.consumeRebuiltDuringPrepare()) releaseMediaSession();
             ensureMediaSession();
             showNotification("缓冲中");
             return true;
@@ -851,6 +968,7 @@ public class PlayerService extends Service {
      * 这里用 ForwardingPlayer 声明“有上一首/下一首”，并把这两个命令转给我们自己的切歌链，
      * 播放列表本身不动，自动下一首仍然只有 onTrackEndedConfirmed() 那一条触发路径。
      */
+    @androidx.media3.common.util.UnstableApi
     private androidx.media3.common.Player sessionPlayer() {
         return new androidx.media3.common.ForwardingPlayer(exo.player()) {
             @Override
@@ -904,6 +1022,23 @@ public class PlayerService extends Service {
             public void seekToPreviousMediaItem() {
                 sessionSkip(false);
             }
+
+            @Override
+            public void play() {
+                // 锁屏/通知媒体卡的外部播放暂停也要更新Service意图，否则READY后可能覆盖暂停。
+                userPaused = false;
+                wantsPlay = true;
+                super.play();
+                publishState(true);
+            }
+
+            @Override
+            public void pause() {
+                userPaused = true;
+                wantsPlay = false;
+                super.pause();
+                publishState(false);
+            }
         };
     }
 
@@ -912,6 +1047,7 @@ public class PlayerService extends Service {
         Diag.log(this, "session skip " + (next ? "next" : "prev"));
         MainActivity host = MainActivity.current;
         if (host == null) {
+            playAdjacentFromService(next);
             return;
         }
         if (next) {
@@ -1323,6 +1459,7 @@ public class PlayerService extends Service {
         if (completionRetry >= 2) {
             Diag.log(this, "exo retry exhausted " + errorName);
             releaseTransitionWakeLock();
+            releaseExo();
             resumeSeekMs = 0;
             resumeTitle = "";
             final boolean autoSkip = !userPaused && MainActivity.current != null
@@ -1417,7 +1554,9 @@ public class PlayerService extends Service {
         }
         long now = System.currentTimeMillis();
         boolean tooFast = lastCompletionRetryMs > 0 && now - lastCompletionRetryMs < 2000L;
-        if (completionRetry >= 2 || tooFast) {
+        final long fastRetryDelay = tooFast ? Math.max(0L, 2000L - (now - lastCompletionRetryMs)) : 0L;
+        // 10.2.17：tooFast 只用于延迟下一次重试，不再等同于重试耗尽（以前快速失败只试一次就自动跳歌）。
+        if (completionRetry >= 2) {
             Diag.log(this, "media retry exhausted pos=" + position + " reason=" + reason);
             final boolean autoSkip = !userPaused && MainActivity.current != null
                     && consecutiveFailures < MAX_CONSECUTIVE_FAILURES;
@@ -1479,7 +1618,7 @@ public class PlayerService extends Service {
         showNotification("播放中断，正在重连");
         publishState(false);
         broadcastTrackFailed();
-        saveHandler.post(new Runnable() {
+        saveHandler.postDelayed(new Runnable() {
             @Override
             public void run() {
                 if (token != playbackToken) {
@@ -1499,7 +1638,7 @@ public class PlayerService extends Service {
                     startPlayback(retryUrl, retryTitle);
                 }
             }
-        });
+        }, fastRetryDelay);
     }
 
     /** 主页不在时（例如被系统回收后只剩播放服务），由服务自己重新取一条直链。 */
@@ -1547,7 +1686,8 @@ public class PlayerService extends Service {
      * 整个 App 只有这一条“自动下一首”的触发链（界面侧的接收器只刷新 UI）。
      */
     private void onTrackEndedConfirmed() {
-        Diag.log(this, "trackEnded engine=" + engineName() + " mode=" + MainActivity.playMode()
+        int mode = getSharedPreferences("playback", MODE_PRIVATE).getInt("mode", 0);
+        Diag.log(this, "trackEnded engine=" + engineName() + " mode=" + mode
                 + " host=" + (MainActivity.current != null));
         // 从这里到下一首真正起播（onEngineReady / onPrepared）之间保持 CPU 唤醒：
         // 否则息屏时 ExoPlayer 一放唤醒锁，机器就睡了，取下一首直链的回调、重试定时器全停住。
@@ -1558,7 +1698,6 @@ public class PlayerService extends Service {
         showNotification("播放完毕");
         publishState(false);
         clearProgress();
-        int mode = MainActivity.playMode();
         if (mode == 2) {
             try {
                 engineSeekTo(0);
@@ -1583,7 +1722,8 @@ public class PlayerService extends Service {
             saveHandler.postDelayed(idleStop, 15000);
             return;
         }
-        stopPlayback();
+        // Activity 已真正退出：Service 自己从持久化播放队列选下一首，后台连续播放不依赖主页。
+        playAdjacentFromService(true);
     }
 
     private void broadcastTrackEnded() {

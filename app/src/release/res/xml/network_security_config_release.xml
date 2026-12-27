@@ -8,6 +8,7 @@
         </trust-anchors>
     </base-config>
     <domain-config cleartextTrafficPermitted="true">
-        <domain includeSubdomains="true">kuwo.cn</domain>
+        <domain includeSubdomains="false">kw-er.kuwo.cn</domain>
+        <domain includeSubdomains="false">kw-lv.kuwo.cn</domain>
     </domain-config>
 </network-security-config>

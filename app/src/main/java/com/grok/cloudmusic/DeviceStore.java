@@ -256,17 +256,14 @@ public final class DeviceStore {
                 if (o != null && !id.equals(o.optString("id", ""))) out.put(o);
             }
             writeArray(downloadsFile(c), out);
-            deleteLyrics(c, id);
+            // 10.2.17：删除手动下载音频只删音频/索引；歌词、偏移与自选歌词独立保留（界面一直如此承诺）。
         }
     }
 
     public static void clearDownloads(Context c) {
         synchronized (LOCK) {
             JSONArray a = readArray(downloadsFile(c));
-            for (int i = 0; i < a.length(); i++) {
-                JSONObject o = a.optJSONObject(i);
-                if (o != null) deleteLyrics(c, o.optString("id", ""));
-            }
+            // 清空下载列表不触碰设备层歌词/偏移/自选歌词；需要清歌词请使用歌词缓存专用入口。
             writeArray(downloadsFile(c), new JSONArray());
         }
     }
