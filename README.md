@@ -1,7 +1,7 @@
 # 云盘音乐 · Android 版
 
 > 作者：栖叶 · © 2026 栖叶  
-> 当前公开版本：**v10.1.1（versionCode 1077）**  
+> 当前公开版本：**v10.2.0（versionCode 1078）**  
 > 本软件由 **DSH 生成**，并经过自动化测试与人工调试；仍可能存在缺陷或错误，详见应用内首次启动的完整声明。
 
 一个面向 Android 的免费、开源、个人学习研究型云盘音乐工具。当前版本支持 **天翼云盘** 与 **中国移动云盘** 两个独立账号后端，可选择其一使用；本仓库只发布 Android 版，Windows 电脑版是独立项目 [cloudmusic-pc](https://github.com/favorite-s/cloudmusic-pc)。
@@ -67,6 +67,7 @@
 
 - `keystore.properties`、`*.jks`、`*.keystore`、`local.properties` 已被 `.gitignore` 排除，切勿提交。示例见 `keystore.properties.example`。
 - 没有签名配置时可构建 debug；正式 Release 请使用自己的发布密钥并妥善备份。
+- 仓库含 GitHub Actions `Android CI`，推送/PR 自动运行单测、lint 门禁与 debug 构建；不需要任何本地签名文件。
 - Release 默认 `ONLINE_PRESETS=false`，`-PonlinePresets=true` 不会覆盖 release 的公开默认。
 
 ## 已知限制

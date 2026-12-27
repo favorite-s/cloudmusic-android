@@ -325,16 +325,9 @@ public class OnlineSearch {
         return s;
     }
 
-    /** 自用测试版预置；公开版把 BuildConfig.ONLINE_PRESETS 置 false 后默认不带任何地址。 */
+    /** 公开正式版不提供任何预置在线源/脚本；所有来源必须由用户自行添加配置。 */
     public static ArrayList<Source> defaultSources() {
-        ArrayList<Source> out = new ArrayList<Source>();
-        if (!BuildConfig.ONLINE_PRESETS) {
-            return out;
-        }
-        out.add(source("builtin-kuwo", "酷我聚合", "flac", DEF_FLAC, ""));
-        out.add(source("builtin-gd-netease", "GD音乐台·网易云", "gd", DEF_GD, "netease"));
-        out.add(source("builtin-gd-joox", "GD音乐台·JOOX", "gd", DEF_GD, "joox"));
-        return out;
+        return new ArrayList<Source>();
     }
 
     public static Source sourceById(Context c, String id) {
