@@ -188,26 +188,23 @@ public class LyricSearchActivity extends Activity {
 
         LinearLayout actions = new LinearLayout(this);
         actions.setGravity(Gravity.CENTER);
-        // 10.1.0：底部操作条改为不透明独立卡片并加阴影，浅色主题下按钮不再融进渐变背景显得“像被遮挡”。
+        // 10.1.1：去掉多余的外层描边卡片（像套了一层框，反而更乱）；两个按钮直接放在页面底部，
+        // 主按钮保持品牌蓝，次按钮用足够实的浅灰蓝/深灰底，简洁清晰。
         boolean darkTheme = ThemeKit.isDark(this);
-        GradientDrawable actionBg = new GradientDrawable();
-        actionBg.setColor(darkTheme ? 0xFF17171E : 0xFFFFFFFF);
-        actionBg.setStroke(dp(1), darkTheme ? 0x24FFFFFF : 0x182A3448);
-        actionBg.setCornerRadius(dp(28));
-        actions.setBackground(actionBg);
-        actions.setElevation(dp(4));
-        actions.setPadding(dp(6), dp(6), dp(6), dp(6));
+        actions.setBackground(null);
+        actions.setElevation(0f);
+        actions.setPadding(0, dp(8), 0, 0);
         useButton = pill("使用", ThemeKit.accent(this), 0xFFFFFFFF);
         useButton.setOnClickListener(v -> useSelected());
-        Button edit = pill("修改", darkTheme ? 0xFF30303A : 0xFFE4EAF3, ThemeKit.text(this));
+        Button edit = pill("修改", darkTheme ? 0xFF30303A : 0xFFDCE5F2, ThemeKit.text(this));
         edit.setOnClickListener(v -> editSelected());
-        LinearLayout.LayoutParams half = new LinearLayout.LayoutParams(0, dp(52), 1f);
+        LinearLayout.LayoutParams half = new LinearLayout.LayoutParams(0, dp(50), 1f);
         half.rightMargin = dp(10);
         actions.addView(useButton, half);
-        actions.addView(edit, new LinearLayout.LayoutParams(0, dp(52), 1f));
+        actions.addView(edit, new LinearLayout.LayoutParams(0, dp(50), 1f));
         LinearLayout.LayoutParams actionsLp = new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-        actionsLp.topMargin = dp(6);
+        actionsLp.topMargin = dp(4);
         root.addView(actions, actionsLp);
 
         setContentView(root);
