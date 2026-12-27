@@ -1164,39 +1164,15 @@ public class MainActivity extends Activity {
             return;
         }
         boolean full = preloadEnabled();
-        // 顺序播放也提前把“下一首”的整首歌写进滚动缓存（以前只有随机模式/剩≤25秒时才整首预载）：
-        // 用户随时点下一首都能直接用缓存文件，不用临时取链 + 等网络（之前会卡几秒像“暂停”）。
-        if (full) {
-            Song nextSong = shown.get((index + 1) % size);
-            preloadNextId = nextSong == null ? null : nextSong.id;
-        } else {
-            preloadNextId = null;
+        // 10.2.7：原先顺序模式下“下一首/上下2首”通过隐藏 dlWeb 截 DownloadListener 取链，
+        // 小米 WebView 实际只加载到中间页，onDownloadStart 不触发，日志大量 prefetch timeout，
+        // 导致滚动缓存只缓存当前歌，下一首预加载并未真正生效（随机模式早已改走原生）。
+        // 现在顺序/随机/移动云盘全部走原生 CloudResolver（官方接口/快速接口直链），统一只预取真正要播的下一首。
+        Song nextSong = shown.get((index + 1) % size);
+        preloadNextId = full && nextSong != null ? nextSong.id : null;
+        if (nextSong != null) {
+            nativePrefetchNext(nextSong);
         }
-        int[] offsets = full ? new int[]{1, 2, -1, -2} : new int[]{1};
-        java.util.HashSet<String> queued = new java.util.HashSet<>();
-        for (int offset : offsets) {
-            // 环形：最后一首/倒数第二首的“下 1/下 2”绕回第 1/第 2 首；
-            // 第一首/第二首的“上 1/上 2”绕到最后一首/倒数第二首。
-            int at = ((index + offset) % size + size) % size;
-            Song song = shown.get(at);
-            if (song == null || song.id == null || song.id.equals(current.id)) {
-                continue;
-            }
-            if (!queued.add(song.id)) {
-                continue;
-            }
-            Long when = urlCacheTime.get(song.id);
-            if (fastUrlIds.contains(song.id) && urlCache.containsKey(song.id) && when != null
-                    && System.currentTimeMillis() - when < URL_TTL_MS) {
-                // 直链还在有效期内、没进预取队列：也要把下一首的整首音频补进滚动缓存
-                if (full) {
-                    cacheNextAudio(song, urlCache.get(song.id));
-                }
-                continue;
-            }
-            prefetchQueue.add(song.id);
-        }
-        pumpPrefetch();
     }
 
     private void pumpPrefetch() {
