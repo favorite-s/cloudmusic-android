@@ -67,6 +67,8 @@ public final class LxRuntime {
 
     private static final Object STATE_LOCK = new Object();
     private static WebView web;
+    /** 设置页被系统单独恢复、MainActivity 不在栈中时的兜底运行时；仍须在主线程创建。 */
+    private static WebView fallbackWeb;
     private static Context appContext;
     private static volatile boolean pageReady;
     private static final AtomicInteger SEQ = new AtomicInteger();
@@ -125,6 +127,52 @@ public final class LxRuntime {
         });
         w.loadUrl("file:///android_asset/lx_runtime.html");
         Diag.log(w.getContext(), "lx runtime load start");
+    }
+
+    /**
+     * 10.2.4：设置页可能被系统直接恢复（或从通知/最近任务重开），此时 MainActivity 未创建，
+     * 仅依赖它 attach 的 WebView 会为 null，连接测试就报“LX 运行时未初始化”。
+     * 任一 LX 入口发现未挂载时，在主线程创建进程级隐藏 WebView 兜底，不要求用户重开 App。
+     */
+    private static void ensureAttached(Context ctx) throws IOException {
+        if (web != null) return;
+        if (ctx == null) throw new IOException("LX 运行时未初始化");
+        final Context app = ctx.getApplicationContext() == null ? ctx : ctx.getApplicationContext();
+        if (android.os.Looper.myLooper() == android.os.Looper.getMainLooper()) {
+            try {
+                attachFallback(app);
+            } catch (Throwable t) {
+                throw new IOException("LX 运行时初始化失败：" + t.getClass().getSimpleName());
+            }
+            return;
+        }
+        final java.util.concurrent.CountDownLatch latch = new java.util.concurrent.CountDownLatch(1);
+        final Throwable[] error = new Throwable[1];
+        new android.os.Handler(android.os.Looper.getMainLooper()).post(() -> {
+            try {
+                attachFallback(app);
+            } catch (Throwable t) {
+                error[0] = t;
+            } finally {
+                latch.countDown();
+            }
+        });
+        try {
+            if (!latch.await(8, TimeUnit.SECONDS)) throw new IOException("LX 运行时初始化超时");
+        } catch (InterruptedException ie) {
+            Thread.currentThread().interrupt();
+            throw new IOException("LX 运行时初始化被中断");
+        }
+        if (error[0] != null) {
+            throw new IOException("LX 运行时初始化失败：" + error[0].getClass().getSimpleName());
+        }
+    }
+
+    private static void attachFallback(Context app) {
+        if (web != null) return;
+        WebView w = new WebView(app);
+        fallbackWeb = w;
+        attach(w);
     }
 
     static void detach(WebView w) {
@@ -537,6 +585,16 @@ public final class LxRuntime {
             }
         }
         if (enabled.isEmpty()) return batch;
+        try {
+            ensureAttached(ctx);
+        } catch (Throwable t) {
+            for (OnlineSearch.Source s : enabled) {
+                batch.sources.add(s);
+                batch.errors.add(s.title() + "：" + safeError(t));
+            }
+            if (ctx != null) Diag.log(ctx, "lx runtime ensure failed " + safeError(t));
+            return batch;
+        }
         ArrayList<Future<Loaded>> futures = new ArrayList<>();
         for (final OnlineSearch.Source s : enabled) {
             batch.sources.add(s);

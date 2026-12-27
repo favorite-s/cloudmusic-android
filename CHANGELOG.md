@@ -7,6 +7,13 @@
 > 2026-12-20：补充原创作者署名（栖叶）并重新构建同一 v9.17.0 的 Android APK（设置页新增作者行；无功能改动）。
 > 2026-12-20：README / 隐私说明补充“目前 / 当前版本”措辞：当前 v9.17.0 不内置在线搜索与下载源；后续版本可能增加可选的在线搜索 / 下载能力（由用户自行配置来源）。仅文档更新，APK 无变化。
 
+## v10.2.4（2026-12-27）修复从文件导入 LX 音源后“运行时未初始化”
+
+- 根因：LX 隐藏 WebView 只由 `MainActivity` 创建；设置页被系统单独恢复/进程重建时，文件导入与连接测试报“LX 运行时未初始化，请重新打开 App”。
+- `LxRuntime.loadEnabled` 增加主线程兜底初始化：运行时未挂载时自动创建应用级隐藏 WebView并等待页面就绪；无需用户重开 App，也不影响 MainActivity 正常挂载路径。
+- 真机用用户导入的 613KB LX 脚本文本验证：`lx runtime page ready → lx script loaded platforms=kw,wy,kg,tx,mg → lx test done ok=1 fail=0`，连接测试显示“LX 脚本可用”。
+- 版本：10.2.4（versionCode 1082）。
+
 ## v10.2.3（2026-12-27）封面 HTTPS 热修复 · 桌面歌词入口恢复 · 加载提速
 
 - 修复卸载重装后全部封面不加载：网易 cloudsearch 返回的 `*.music.126.net` 图片为 HTTP，Release 明文策略拦截；现统一升级 HTTPS，实测 `code=200 image/jpg` 并生成封面缓存。
